@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { socketService } from './services/socketService';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
   const [standings, setStandings] = useState({ drivers: [], constructors: [] });
   const [schedule, setSchedule] = useState([]);
-  const [sessionPayload, setSessionPayload] = useState(null); 
+  const [sessionPayload, setSessionPayload] = useState(null);
   const [modalLoading, setModalLoading] = useState(false);
   const [activeSessionModal, setActiveSessionModal] = useState(null);
 
@@ -18,6 +19,21 @@ export default function App() {
       .then(res => res.json())
       .then(data => setSchedule(data))
       .catch(err => console.error('Error fetching schedule:', err));
+
+    // Verify socket connectivity
+    socketService.connect();
+
+    // Listen for real-time timing updates
+    const unsubscribe = socketService.onTimingUpdate((updatedData) => {
+      setSessionPayload(prev => {
+        if (!prev) return prev;
+        return { ...prev, data: updatedData };
+      });
+    });
+
+    return () => {
+      unsubscribe();
+    };
   }, []);
 
   // Utility to convert standard global inputs into readable local IST time strings
@@ -40,14 +56,14 @@ export default function App() {
 
   const openSessionDetails = async (session, roundId) => {
     const isPending = new Date(session.utc_datetime) > new Date();
-    
+
     const contextModal = {
       ...session,
       roundId,
       isPending,
       formattedIST: formatToIST(session.utc_datetime)
     };
-    
+
     setActiveSessionModal(contextModal);
 
     if (isPending) {
@@ -58,10 +74,21 @@ export default function App() {
     setModalLoading(true);
     setSessionPayload(null);
     try {
+      // Check if session is live first
+      const statusRes = await fetch(`http://localhost:5000/api/status?round=${roundId}&type=${session.type}`);
+      const statusData = await statusRes.json();
+
+      if (statusData.isLive) {
+        socketService.joinSession(roundId, session.type);
+        // We still fetch initial results to have a starting point
+      }
+
       const queryParams = new URLSearchParams({ type: session.type });
       const res = await fetch(`http://localhost:5000/api/results/${roundId}?${queryParams}`);
       const parsedRes = await res.json();
-      setSessionPayload(parsedRes);
+
+      // Add isLive flag to payload
+      setSessionPayload({ ...parsedRes, isLive: statusData.isLive });
     } catch (err) {
       console.error('Error recovering session timeline data:', err);
       setSessionPayload({ type: session.type, data: [], pending: false });
@@ -154,11 +181,20 @@ export default function App() {
           <div className="bg-[#11151f] rounded-xl border border-slate-800 max-w-4xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
             
             <div className="p-4 bg-[#151b26] border-b border-slate-800 flex justify-between items-center">
-              <div>
+              <div className="flex items-center gap-2">
                 <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">{activeSessionModal.name} - Round {activeSessionModal.roundId}</h2>
-                <p className="text-[11px] font-mono text-slate-400">Scheduled Time (IST): {activeSessionModal.formattedIST}</p>
+                {sessionPayload?.isLive && (
+                  <span className="flex items-center gap-1.5 bg-red-600/20 text-red-500 text-[9px] font-bold uppercase px-2 py-0.5 rounded-full border border-red-600/30 animate-pulse">
+                    <span className="w-1.5 h-1.5 bg-red-500 rounded-full"></span> Live
+                  </span>
+                )}
               </div>
-              <button onClick={() => { setActiveSessionModal(null); setSessionPayload(null); }} className="bg-slate-800 text-slate-400 w-7 h-7 rounded-full flex items-center justify-center text-xs hover:text-white">✕</button>
+              <p className="text-[11px] font-mono text-slate-400 hidden sm:block">Scheduled Time (IST): {activeSessionModal.formattedIST}</p>
+              <button onClick={() => {
+                setActiveSessionModal(null);
+                setSessionPayload(null);
+                socketService.leaveSession();
+              }} className="bg-slate-800 text-slate-400 w-7 h-7 rounded-full flex items-center justify-center text-xs hover:text-white">✕</button>
             </div>
 
             <div className="p-4 overflow-y-auto flex-1">

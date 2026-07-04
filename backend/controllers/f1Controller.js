@@ -94,7 +94,6 @@ export const getSchedule = async (req, res) => {
 };
 
 // Details Modal: Dynamic Results Extractor via Jolpi REST patterns
-// Details Modal: Dynamic Results Extractor via Jolpi REST patterns
 export const getSessionResults = async (req, res) => {
   try {
     const { round } = req.params;
@@ -153,6 +152,45 @@ export const getSessionResults = async (req, res) => {
 
   } catch (error) {
     console.error("Error in getSessionResults:", error); // Logs the backend context out to terminal
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// New: Check if a specific session is currently live
+export const getSessionStatus = async (req, res) => {
+  try {
+    const { round, type } = req.query;
+
+    // Fetch schedule to get the session time for this round
+    const response = await fetch(`${JOLPI_BASE}.json`);
+    if (!response.ok) throw new Error('Could not collect Jolpica calendar data');
+    const data = await response.json();
+    const races = data.MRData.RaceTable.Races || [];
+    const race = races.find(r => r.round === parseInt(round));
+
+    if (!race) {
+      return res.json({ isLive: false, error: 'Race not found' });
+    }
+
+    // Find the specific session in the race
+    let sessionTime = null;
+    if (type === 'qualifying' && race.Qualifying) sessionTime = `${race.Qualifying.date}T${race.Qualifying.time}`;
+    else if (type === 'sprint' && race.Sprint) sessionTime = `${race.Sprint.date}T${race.Sprint.time}`;
+    else if (type === 'race') sessionTime = `${race.date}T${race.time}`;
+
+    if (!sessionTime) {
+      return res.json({ isLive: false, error: 'Session not found' });
+    }
+
+    const startTime = new Date(sessionTime);
+    const currentTime = new Date();
+
+    // Consider "Live" if current time is between start and start + 3 hours (rough estimate for F1 session)
+    const endTime = new Date(startTime.getTime() + 3 * 60 * 60 * 1000);
+    const isLive = currentTime >= startTime && currentTime <= endTime;
+
+    res.json({ isLive, startTime, endTime });
+  } catch (error) {
     res.status(500).json({ error: error.message });
   }
 };
