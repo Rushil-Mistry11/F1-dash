@@ -174,9 +174,9 @@ export const getSessionStatus = async (req, res) => {
 
     // Find the specific session in the race
     let sessionTime = null;
-    if (type === 'qualifying' && race.Qualifying) sessionTime = `${race.Qualifying.date}T${race.Qualifying.time}`;
-    else if (type === 'sprint' && race.Sprint) sessionTime = `${race.Sprint.date}T${race.Sprint.time}`;
-    else if (type === 'race') sessionTime = `${race.date}T${race.time}`;
+    if (type === 'qualifying' && race.Qualifying) sessionTime = `${race.Qualifying.date}T${race.Qualifying.time}Z`;
+    else if (type === 'sprint' && race.Sprint) sessionTime = `${race.Sprint.date}T${race.Sprint.time}Z`;
+    else if (type === 'race') sessionTime = `${race.date}T${race.time}Z`;
 
     if (!sessionTime) {
       return res.json({ isLive: false, error: 'Session not found' });
@@ -191,6 +191,52 @@ export const getSessionStatus = async (req, res) => {
 
     res.json({ isLive, startTime, endTime });
   } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// New: Discover the currently live session across all rounds
+export const getCurrentLiveSession = async (req, res) => {
+  try {
+    const response = await fetch(`${JOLPI_BASE}.json`);
+    if (!response.ok) throw new Error('Could not collect Jolpica calendar data');
+    const data = await response.json();
+    const races = data.MRData.RaceTable.Races || [];
+
+    const currentTime = new Date();
+
+    for (const race of races) {
+      const round = race.round;
+
+      // Check Qualifying
+      if (race.Qualifying) {
+        const start = new Date(`${race.Qualifying.date}T${race.Qualifying.time}Z`);
+        const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+        if (currentTime >= start && currentTime <= end) {
+          return res.json({ isLive: true, round, type: 'qualifying', name: 'Qualifying Session' });
+        }
+      }
+
+      // Check Sprint
+      if (race.Sprint) {
+        const start = new Date(`${race.Sprint.date}T${race.Sprint.time}Z`);
+        const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+        if (currentTime >= start && currentTime <= end) {
+          return res.json({ isLive: true, round, type: 'sprint', name: 'Sprint Race' });
+        }
+      }
+
+      // Check Race
+      const raceStart = new Date(`${race.date}T${race.time}Z`);
+      const raceEnd = new Date(raceStart.getTime() + 3 * 60 * 60 * 1000);
+      if (currentTime >= raceStart && currentTime <= raceEnd) {
+        return res.json({ isLive: true, round, type: 'race', name: 'Grand Prix Race' });
+      }
+    }
+
+    res.json({ isLive: false, session: null });
+  } catch (error) {
+    console.error("Error in getCurrentLiveSession:", error);
     res.status(500).json({ error: error.message });
   }
 };

@@ -45,6 +45,24 @@ class SocketService {
     };
   }
 
+  onF1Telemetry(callback) {
+    const socket = this.connect();
+    socket.on('f1-telemetry', callback);
+
+    return () => {
+      socket.off('f1-telemetry', callback);
+    };
+  }
+
+  onF1Drivers(callback) {
+    const socket = this.connect();
+    socket.on('f1-drivers', callback);
+
+    return () => {
+      socket.off('f1-drivers', callback);
+    };
+  }
+
   disconnect() {
     if (this.socket) {
       this.socket.disconnect();

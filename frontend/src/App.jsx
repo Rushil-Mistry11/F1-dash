@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { socketService } from './services/socketService';
+import LiveLeaderboard from './components/LiveLeaderboard';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
@@ -8,6 +9,7 @@ export default function App() {
   const [sessionPayload, setSessionPayload] = useState(null);
   const [modalLoading, setModalLoading] = useState(false);
   const [activeSessionModal, setActiveSessionModal] = useState(null);
+  const [liveSession, setLiveSession] = useState(null);
 
   useEffect(() => {
     fetch('http://localhost:5000/api/standings')
@@ -23,18 +25,41 @@ export default function App() {
     // Verify socket connectivity
     socketService.connect();
 
-    // Listen for real-time timing updates
-    const unsubscribe = socketService.onTimingUpdate((updatedData) => {
-      setSessionPayload(prev => {
-        if (!prev) return prev;
-        return { ...prev, data: updatedData };
-      });
-    });
-
-    return () => {
-      unsubscribe();
+    // Poll for live session status
+    const checkLiveStatus = async () => {
+      try {
+        const res = await fetch('http://localhost:5000/api/current-live-session');
+        const data = await res.json();
+        if (data.isLive) {
+          setLiveSession({
+            round: data.round,
+            type: data.type,
+            name: data.name
+          });
+        } else {
+          setLiveSession(null);
+        }
+      } catch (err) {
+        console.error('Error polling live session status:', err);
+      }
     };
+
+    checkLiveStatus();
+    const interval = setInterval(checkLiveStatus, 300000); // Every 5 minutes
+
+    return () => clearInterval(interval);
   }, []);
+
+  // Auto-join socket session when LIVE tab is active and a session is live
+  useEffect(() => {
+    if (activeTab === 'live' && liveSession) {
+      socketService.joinSession(liveSession.round, liveSession.type);
+    } else if (activeTab !== 'live') {
+      socketService.leaveSession();
+    }
+
+    return () => socketService.leaveSession();
+  }, [activeTab, liveSession]);
 
   // Utility to convert standard global inputs into readable local IST time strings
   const formatToIST = (utcString) => {
@@ -74,21 +99,11 @@ export default function App() {
     setModalLoading(true);
     setSessionPayload(null);
     try {
-      // Check if session is live first
-      const statusRes = await fetch(`http://localhost:5000/api/status?round=${roundId}&type=${session.type}`);
-      const statusData = await statusRes.json();
-
-      if (statusData.isLive) {
-        socketService.joinSession(roundId, session.type);
-        // We still fetch initial results to have a starting point
-      }
-
       const queryParams = new URLSearchParams({ type: session.type });
       const res = await fetch(`http://localhost:5000/api/results/${roundId}?${queryParams}`);
       const parsedRes = await res.json();
 
-      // Add isLive flag to payload
-      setSessionPayload({ ...parsedRes, isLive: statusData.isLive });
+      setSessionPayload({ ...parsedRes, isLive: false });
     } catch (err) {
       console.error('Error recovering session timeline data:', err);
       setSessionPayload({ type: session.type, data: [], pending: false });
@@ -107,6 +122,15 @@ export default function App() {
         <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex gap-1">
           <button onClick={() => setActiveTab('standings')} className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeTab === 'standings' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}>📊 Standings</button>
           <button onClick={() => setActiveTab('schedule')} className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeTab === 'schedule' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}>🗓️ Schedule (IST)</button>
+          {liveSession && (
+            <button
+              onClick={() => setActiveTab('live')}
+              className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all relative flex items-center gap-2 ${activeTab === 'live' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'} ${liveSession ? 'animate-pulse border border-red-500/50' : ''}`}
+            >
+              <span className="w-2 h-2 bg-red-500 rounded-full animate-ping absolute left-2 top-1/2 -translate-y-1/2"></span>
+              <span className="ml-2">🔴 Live</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -148,6 +172,20 @@ export default function App() {
               </div>
             </div>
           </div>
+        ) : activeTab === 'live' ? (
+          <div className="space-y-6">
+            {liveSession ? (
+              <LiveLeaderboard />
+            ) : (
+              <div className="flex flex-col items-center justify-center py-32 text-center">
+                <div className="text-5xl mb-4">🏁</div>
+                <h3 className="text-xl font-bold text-slate-200 uppercase tracking-widest">No Session Currently Live</h3>
+                <p className="text-slate-500 mt-2 max-w-md mx-auto text-sm font-medium">
+                  The track is currently quiet. We'll notify you as soon as the next official session begins.
+                </p>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {schedule.map(gp => (
@@ -183,11 +221,6 @@ export default function App() {
             <div className="p-4 bg-[#151b26] border-b border-slate-800 flex justify-between items-center">
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-black text-slate-100 uppercase tracking-wide">{activeSessionModal.name} - Round {activeSessionModal.roundId}</h2>
-                {sessionPayload?.isLive && (
-                  <span className="flex items-center gap-1.5 bg-red-600/20 text-red-500 text-[9px] font-bold uppercase px-2 py-0.5 rounded-full border border-red-600/30 animate-pulse">
-                    <span className="w-1.5 h-1.5 bg-red-500 rounded-full"></span> Live
-                  </span>
-                )}
               </div>
               <p className="text-[11px] font-mono text-slate-400 hidden sm:block">Scheduled Time (IST): {activeSessionModal.formattedIST}</p>
               <button onClick={() => {

@@ -1,18 +1,18 @@
 import * as signalR from '@microsoft/signalr';
 import { EventEmitter } from 'events';
+import fallbackDrivers from '../fallbackDrivers.json' with { type: 'json' };
 
 class LiveTimingService extends EventEmitter {
   constructor() {
     super();
     this.connection = null;
     this.isConnected = false;
-    // Load from environment variable or use the official F1 Live Timing endpoint
     this.HUB_URL = process.env.F1_SIGNALR_HUB_URL || 'https://livetiming.formula1.com/signalrcore';
     this.simulationInterval = null;
+    this.cachedDriverList = fallbackDrivers;
   }
 
   async start() {
-    // If simulation mode is enabled, we don't need to connect to the real server
     if (process.env.F1_SIMULATION_MODE === 'true') {
       console.log('🧪 F1 Live Timing is running in SIMULATION MODE');
       this.startSimulation();
@@ -22,27 +22,43 @@ class LiveTimingService extends EventEmitter {
     if (this.connection) return;
 
     this.connection = new signalR.HubConnectionBuilder()
-      .withUrl(this.HUB_URL)
+      .withUrl(this.HUB_URL, {
+        skipNegotiation: true,
+        transport: signalR.HttpTransportType.WebSockets
+      })
       .withAutomaticReconnect()
       .build();
 
-    this.connection.on('TimingUpdate', (data) => {
-      const normalized = this.normalizeTimingData(data);
-      this.emit('timingUpdate', normalized);
-    });
-
-    this.connection.on('PositionUpdate', (data) => {
-      const normalized = this.normalizePositionData(data);
-      this.emit('positionUpdate', normalized);
+    this.connection.on('feed', (dataType, dataPayload) => {
+      if (dataType === 'TimingData' && dataPayload && dataPayload.Lines) {
+        this.emit('f1-telemetry', dataPayload.Lines);
+      }
+      if (dataType === 'DriverList' && dataPayload) {
+        this.cachedDriverList = dataPayload;
+        this.emit('f1-drivers', dataPayload);
+      }
     });
 
     try {
       await this.connection.start();
       this.isConnected = true;
       console.log('Successfully connected to MS SignalR Live Timing');
+
+      await this.connection.invoke('Subscribe', ['TimingData', 'SessionData', 'DriverList']);
+      console.log('🎯 Successfully subscribed to F1 Topics: TimingData, SessionData, DriverList');
     } catch (err) {
-      // Silently log the error instead of letting it bubble as a crash
-      console.log('⚠️ MS SignalR connection unavailable (This is normal when no session is live).');
+      console.log('⚠️ MS SignalR connection unavailable: ', err);
+      this.isConnected = false;
+    }
+  }
+
+  async stop() {
+    if (this.simulationInterval) {
+      clearInterval(this.simulationInterval);
+    }
+    if (this.connection) {
+      await this.connection.stop();
+      this.connection = null;
       this.isConnected = false;
     }
   }
@@ -68,41 +84,8 @@ class LiveTimingService extends EventEmitter {
         points: (Math.random() * 25).toFixed(1)
       }));
 
-      this.emit('timingUpdate', this.normalizeTimingData(simulatedData));
-    }, 3000); // Update every 3 seconds
-  }
-
-  async stop() {
-    if (this.simulationInterval) {
-      clearInterval(this.simulationInterval);
-    }
-    if (this.connection) {
-      await this.connection.stop();
-      this.connection = null;
-      this.isConnected = false;
-    }
-  }
-
-  normalizeTimingData(raw) {
-    return raw.map(entry => ({
-      position: entry.position,
-      driver_number: entry.driverNumber,
-      driver_name: entry.driverName,
-      team_name: entry.teamName,
-      number_of_laps: entry.laps,
-      total_time: entry.currentTime,
-      status: entry.status || 'Racing',
-      points: entry.points || '0'
-    }));
-  }
-
-  normalizePositionData(raw) {
-    return raw.map(entry => ({
-      position: entry.position,
-      driver_number: entry.driverNumber,
-      driver_name: entry.driverName,
-      team_name: entry.teamName,
-    }));
+      this.emit('f1-telemetry', simulatedData);
+    }, 3000);
   }
 }
 

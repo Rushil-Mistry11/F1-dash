@@ -23,20 +23,22 @@ const io = new Server(server, {
 // Initialize Live Timing Service
 liveTimingService.start().catch(err => console.error('LiveTimingService start error:', err));
 
-// Bridge SignalR events to Socket.io rooms
-liveTimingService.on('timingUpdate', (data) => {
-  // In a real scenario, we'd determine the current active round/type
-  // For now, broadcast to all sessions since we're in a demo/test environment
-  // Ideally: io.to(`room:${currentRound}_${currentType}`).emit('timingUpdate', data);
-  io.emit('timingUpdate', data);
+// Bridge SignalR events to Socket.io
+liveTimingService.on('f1-telemetry', (data) => {
+  io.emit('f1-telemetry', data);
 });
 
-liveTimingService.on('positionUpdate', (data) => {
-  io.emit('positionUpdate', data);
+liveTimingService.on('f1-drivers', (data) => {
+  io.emit('f1-drivers', data);
 });
 
 io.on('connection', (socket) => {
   console.log('Client connected:', socket.id);
+
+  // Instant hydration safety net: Send over the cached registry immediately
+  if (liveTimingService.cachedDriverList) {
+    socket.emit('f1-drivers', liveTimingService.cachedDriverList);
+  }
 
   socket.on('joinSession', ({ roundId, type }) => {
     const room = `room:${roundId}_${type}`;
