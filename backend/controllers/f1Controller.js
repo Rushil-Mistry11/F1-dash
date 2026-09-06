@@ -1,16 +1,23 @@
 // 1. ALWAYS USE HTTPS: Jolpica forces SSL. Using http causes redirects or failures.
 const JOLPI_BASE = 'https://api.jolpi.ca/ergast/f1/2026';
+const OPENF1_BASE = 'https://api.openf1.org/v1';
+
+// Common headers for API requests to prevent 403/500 errors from some providers
+const COMMON_HEADERS = {
+  'User-Agent': 'F1-Dashboard-App/1.0',
+  'Accept': 'application/json',
+};
 
 // Tab 1: Fetch Standings using Jolpi Ergast Mirror API
 export const getStandings = async (req, res) => {
   try {
     const [driversRes, constructorsRes] = await Promise.all([
-      fetch(`${JOLPI_BASE}/driverstandings.json`),
-      fetch(`${JOLPI_BASE}/constructorstandings.json`)
+      fetch(`${JOLPI_BASE}/driverstandings.json`, { headers: COMMON_HEADERS }),
+      fetch(`${JOLPI_BASE}/constructorstandings.json`, { headers: COMMON_HEADERS })
     ]);
 
     if (!driversRes.ok || !constructorsRes.ok) {
-      throw new Error('Failed to retrieve accurate standings from Jolpi API registries.');
+      throw new Error(`Failed to retrieve standings. Drivers: ${driversRes.status}, Constructors: ${constructorsRes.status}`);
     }
 
     const driversData = await driversRes.json();
@@ -36,6 +43,7 @@ export const getStandings = async (req, res) => {
 
     res.json({ drivers: driverStandings, constructors: constructorStandings });
   } catch (error) {
+    console.error('Error in getStandings:', error);
     res.status(500).json({ error: error.message });
   }
 };
@@ -43,8 +51,8 @@ export const getStandings = async (req, res) => {
 // Tab 2: Get complete multi-session F1 schedule utilizing purely Jolpica
 export const getSchedule = async (req, res) => {
   try {
-    const response = await fetch(`${JOLPI_BASE}.json`);
-    if (!response.ok) throw new Error('Could not collect Jolpica calendar data');
+    const response = await fetch(`${JOLPI_BASE}.json`, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`Could not collect Jolpica calendar data. Status: ${response.status}`);
     const data = await response.json();
 
     const races = data.MRData.RaceTable.Races || [];
@@ -89,6 +97,7 @@ export const getSchedule = async (req, res) => {
 
     res.json(structuralSchedule);
   } catch (error) {
+    console.error('Error in getSchedule:', error);
     res.status(500).json({ error: error.message });
   }
 };
@@ -99,8 +108,7 @@ export const getSessionResults = async (req, res) => {
     const { round } = req.params;
     const type = (req.query.type || '').toLowerCase(); // 'qualifying', 'sprint', or 'race'
 
-    // Fix: Dynamically swap the ending segment of the URL depending on the session type
-    let endpointUrl = `${JOLPI_BASE}/${round}/results.json`; // defaults to race
+    let endpointUrl = `${JOLPI_BASE}/${round}/results.json`;
 
     if (type === 'qualifying') {
       endpointUrl = `${JOLPI_BASE}/${round}/qualifying.json`;
@@ -108,7 +116,7 @@ export const getSessionResults = async (req, res) => {
       endpointUrl = `${JOLPI_BASE}/${round}/sprint.json`;
     }
 
-    const jolpiRes = await fetch(endpointUrl);
+    const jolpiRes = await fetch(endpointUrl, { headers: COMMON_HEADERS });
     if (!jolpiRes.ok) throw new Error(`Data fetch failed on Jolpica servers with status: ${jolpiRes.status}`);
     const jolpiData = await jolpiRes.json();
 
@@ -117,7 +125,6 @@ export const getSessionResults = async (req, res) => {
       return res.json({ type, data: [] });
     }
 
-    // Fallback safely to extract results matching the JSON schema mapping
     const coreResultsArray = targetRace.Results || targetRace.QualifyingResults || targetRace.SprintResults || [];
 
     const normalizedData = coreResultsArray.map(entry => {
@@ -151,7 +158,7 @@ export const getSessionResults = async (req, res) => {
     res.json({ type, data: normalizedData });
 
   } catch (error) {
-    console.error("Error in getSessionResults:", error); // Logs the backend context out to terminal
+    console.error("Error in getSessionResults:", error);
     res.status(500).json({ error: error.message });
   }
 };
@@ -160,10 +167,8 @@ export const getSessionResults = async (req, res) => {
 export const getSessionStatus = async (req, res) => {
   try {
     const { round, type } = req.query;
-
-    // Fetch schedule to get the session time for this round
-    const response = await fetch(`${JOLPI_BASE}.json`);
-    if (!response.ok) throw new Error('Could not collect Jolpica calendar data');
+    const response = await fetch(`${JOLPI_BASE}.json`, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`Could not collect Jolpica calendar data. Status: ${response.status}`);
     const data = await response.json();
     const races = data.MRData.RaceTable.Races || [];
     const race = races.find(r => r.round === parseInt(round));
@@ -172,7 +177,6 @@ export const getSessionStatus = async (req, res) => {
       return res.json({ isLive: false, error: 'Race not found' });
     }
 
-    // Find the specific session in the race
     let sessionTime = null;
     if (type === 'qualifying' && race.Qualifying) sessionTime = `${race.Qualifying.date}T${race.Qualifying.time}Z`;
     else if (type === 'sprint' && race.Sprint) sessionTime = `${race.Sprint.date}T${race.Sprint.time}Z`;
@@ -184,13 +188,12 @@ export const getSessionStatus = async (req, res) => {
 
     const startTime = new Date(sessionTime);
     const currentTime = new Date();
-
-    // Consider "Live" if current time is between start and start + 3 hours (rough estimate for F1 session)
     const endTime = new Date(startTime.getTime() + 3 * 60 * 60 * 1000);
     const isLive = currentTime >= startTime && currentTime <= endTime;
 
     res.json({ isLive, startTime, endTime });
   } catch (error) {
+    console.error('Error in getSessionStatus:', error);
     res.status(500).json({ error: error.message });
   }
 };
@@ -198,8 +201,8 @@ export const getSessionStatus = async (req, res) => {
 // New: Discover the currently live session across all rounds
 export const getCurrentLiveSession = async (req, res) => {
   try {
-    const response = await fetch(`${JOLPI_BASE}.json`);
-    if (!response.ok) throw new Error('Could not collect Jolpica calendar data');
+    const response = await fetch(`${JOLPI_BASE}.json`, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`Could not collect Jolpica calendar data. Status: ${response.status}`);
     const data = await response.json();
     const races = data.MRData.RaceTable.Races || [];
 
@@ -208,7 +211,6 @@ export const getCurrentLiveSession = async (req, res) => {
     for (const race of races) {
       const round = race.round;
 
-      // Check Qualifying
       if (race.Qualifying) {
         const start = new Date(`${race.Qualifying.date}T${race.Qualifying.time}Z`);
         const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
@@ -217,7 +219,6 @@ export const getCurrentLiveSession = async (req, res) => {
         }
       }
 
-      // Check Sprint
       if (race.Sprint) {
         const start = new Date(`${race.Sprint.date}T${race.Sprint.time}Z`);
         const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
@@ -226,7 +227,6 @@ export const getCurrentLiveSession = async (req, res) => {
         }
       }
 
-      // Check Race
       const raceStart = new Date(`${race.date}T${race.time}Z`);
       const raceEnd = new Date(raceStart.getTime() + 3 * 60 * 60 * 1000);
       if (currentTime >= raceStart && currentTime <= raceEnd) {
@@ -237,6 +237,114 @@ export const getCurrentLiveSession = async (req, res) => {
     res.json({ isLive: false, session: null });
   } catch (error) {
     console.error("Error in getCurrentLiveSession:", error);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// --- OPENF1 INTEGRATIONS ---
+
+export const getOpenF1SessionKey = async (req, res) => {
+  try {
+    const { session_type, date } = req.query;
+    if (!session_type) {
+      return res.status(400).json({ error: 'session_type query parameter is required' });
+    }
+
+    const url = `${OPENF1_BASE}/sessions?year=2026`;
+    const response = await fetch(url, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`OpenF1 API Error: ${response.status}`);
+    const sessions = await response.json();
+
+    // Filter by session type (e.g., 'Practice', 'Qualifying', 'Race')
+    // and match date if provided
+    const matchedSession = sessions.find(s => {
+      const typeMatch = s.session_type.toLowerCase() === session_type.toLowerCase();
+      if (!date) return typeMatch;
+
+      // Compare dates (YYYY-MM-DD)
+      const sessionDate = s.date_start.split('T')[0];
+      const targetDate = date.split('T')[0];
+      return typeMatch && sessionDate === targetDate;
+    });
+
+    if (!matchedSession) {
+      return res.json({ error: `No session key found for ${session_type} on ${date || 'any date'}` });
+    }
+
+    res.json(matchedSession.session_key);
+  } catch (error) {
+    console.error('Error in getOpenF1SessionKey:', error);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const getOpenF1Laps = async (req, res) => {
+  try {
+    const { session_key } = req.query;
+    if (!session_key) {
+      return res.status(400).json({ error: 'session_key query parameter is required' });
+    }
+    const url = `${OPENF1_BASE}/laps?session_key=${session_key}`;
+    const response = await fetch(url, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`OpenF1 API Error: ${response.status}`);
+    const data = await response.json();
+    res.json(data);
+  } catch (error) {
+    console.error('Error in getOpenF1Laps:', error);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const getOpenF1Stints = async (req, res) => {
+  try {
+    const { session_key } = req.query;
+    if (!session_key) {
+      return res.status(400).json({ error: 'session_key query parameter is required' });
+    }
+    const url = `${OPENF1_BASE}/stints?session_key=${session_key}`;
+    const response = await fetch(url, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`OpenF1 API Error: ${response.status}`);
+    const data = await response.json();
+    res.json(data);
+  } catch (error) {
+    console.error('Error in getOpenF1Stints:', error);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+export const getOpenF1CarData = async (req, res) => {
+  try {
+    const { session_key, driver_number } = req.query;
+    if (!session_key || !driver_number) {
+      return res.status(400).json({ error: 'session_key and driver_number query parameters are required' });
+    }
+    const url = `${OPENF1_BASE}/car_data?session_key=${session_key}&driver_number=${driver_number}`;
+    const response = await fetch(url, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`OpenF1 API Error: ${response.status}`);
+    const data = await response.json();
+    res.json(data);
+  } catch (error) {
+    console.error('Error in getOpenF1CarData:', error);
+    res.status(500).json({ error: error.message });
+  }
+};
+
+// --- ADDITIONAL JOLPICA ENDPOINTS ---
+
+export const getPitStops = async (req, res) => {
+  try {
+    const { round } = req.params;
+    const response = await fetch(`${JOLPI_BASE}/${round}/pitstops.json`, { headers: COMMON_HEADERS });
+    if (!response.ok) throw new Error(`Pit stop data not found. Status: ${response.status}`);
+    const data = await response.json();
+
+    const pitStops = data.MRData.RaceTable.Races[0]?.PitStops || [];
+    res.json(pitStops.map(ps => ({
+      stop: ps.stop,
+      duration: ps.duration
+    })));
+  } catch (error) {
+    console.error('Error in getPitStops:', error);
     res.status(500).json({ error: error.message });
   }
 };
