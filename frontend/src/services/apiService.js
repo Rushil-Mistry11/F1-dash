@@ -1,4 +1,5 @@
 const BACKEND_BASE = 'http://localhost:5000/api';
+const OPENF1_BASE = 'https://api.openf1.org/v1';
 
 /**
  * Wrapper for fetch that handles 429 Rate Limiting
@@ -41,7 +42,7 @@ export const apiService = {
   },
 
   async getSeasonCalendar() {
-    return fetchWithRetry(`${BACKEND_BASE}/schedule`);
+    return this.getMeetings(2026);
   },
 
   async getPitStops(round) {
@@ -49,23 +50,41 @@ export const apiService = {
   },
 
   async getSessionKey(sessionType, date) {
-    const query = new URLSearchParams({
-      session_type: sessionType,
-      date: date || ''
-    });
-    const data = await fetchWithRetry(`${BACKEND_BASE}/openf1/session-key?${query.toString()}`);
-    return typeof data === 'number' ? data : (data.session_key || null);
+    const sessions = await this.getSessions(2026);
+    const session = sessions.find(s =>
+      (s.session_name?.toLowerCase().includes(sessionType.toLowerCase())) &&
+      (date ? s.utc_datetime?.startsWith(date) : true)
+    );
+    return session ? session.session_key : null;
+  },
+
+  async getMeetings(year = 2026) {
+    return fetchWithRetry(`${OPENF1_BASE}/meetings?year=${year}`);
+  },
+
+  async getSessions(year, meetingKey = null) {
+    const query = new URLSearchParams({ year });
+    if (meetingKey) query.append('meeting_key', meetingKey);
+    return fetchWithRetry(`${OPENF1_BASE}/sessions?${query.toString()}`);
+  },
+
+  async getDrivers(sessionKey) {
+    return fetchWithRetry(`${OPENF1_BASE}/drivers?session_key=${sessionKey}`);
+  },
+
+  async getPositions(sessionKey) {
+    return fetchWithRetry(`${OPENF1_BASE}/position?session_key=${sessionKey}`);
   },
 
   async getSessionLaps(sessionKey) {
-    return fetchWithRetry(`${BACKEND_BASE}/openf1/laps?session_key=${sessionKey}`);
+    return fetchWithRetry(`${OPENF1_BASE}/laps?session_key=${sessionKey}`);
   },
 
   async getSessionStints(sessionKey) {
-    return fetchWithRetry(`${BACKEND_BASE}/openf1/stints?session_key=${sessionKey}`);
+    return fetchWithRetry(`${OPENF1_BASE}/stints?session_key=${sessionKey}`);
   },
 
   async getDriverTelemetry(sessionKey, driverNumber) {
-    return fetchWithRetry(`${BACKEND_BASE}/openf1/car-data?session_key=${sessionKey}&driver_number=${driverNumber}`);
+    return fetchWithRetry(`${OPENF1_BASE}/car_data?session_key=${sessionKey}&driver_number=${driverNumber}`);
   },
 };

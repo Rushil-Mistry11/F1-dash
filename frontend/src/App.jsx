@@ -4,11 +4,22 @@ import LiveLeaderboard from './components/LiveLeaderboard';
 import StandingsView from './components/StandingsView';
 import CalendarView from './components/CalendarView';
 import RaceDetailModal from './components/RaceDetailModal';
+import F1WeekendDashboard from './components/F1WeekendDashboard';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
   const [activeRace, setActiveRace] = useState(null);
   const [liveSession, setLiveSession] = useState(null);
+
+  // Session Navigation State
+  const [activeMeetingKey, setActiveMeetingKey] = useState(null);
+  const [activeSessionKey, setActiveSessionKey] = useState(null);
+
+  const navigateToSession = (meetingKey, sessionKey) => {
+    setActiveMeetingKey(meetingKey);
+    setActiveSessionKey(sessionKey);
+    setActiveTab('weekend');
+  };
 
   useEffect(() => {
     // Poll for live session status using a generic endpoint or socket
@@ -67,6 +78,12 @@ export default function App() {
           >
             🗓️ Calendar
           </button>
+          <button
+            onClick={() => setActiveTab('weekend')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeTab === 'weekend' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
+          >
+            🏁 Weekend
+          </button>
           {liveSession && (
             <button
               onClick={() => setActiveTab('live')}
@@ -82,7 +99,18 @@ export default function App() {
       <main className="max-w-6xl mx-auto">
         {activeTab === 'standings' && <StandingsView />}
         {activeTab === 'calendar' && (
-          <CalendarView onRaceClick={(race) => setActiveRace(race)} />
+          <CalendarView
+            onRaceClick={(race) => setActiveRace(race)}
+            navigateToSession={navigateToSession}
+          />
+        )}
+        {activeTab === 'weekend' && (
+          <F1WeekendDashboard
+            activeMeetingKey={activeMeetingKey}
+            setActiveMeetingKey={setActiveMeetingKey}
+            activeSessionKey={activeSessionKey}
+            setActiveSessionKey={setActiveSessionKey}
+          />
         )}
         {activeTab === 'live' && (
           <div className="space-y-6">
