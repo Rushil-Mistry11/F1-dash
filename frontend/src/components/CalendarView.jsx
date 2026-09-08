@@ -48,21 +48,24 @@ export default function CalendarView({ onRaceClick, navigateToSession }) {
     loadCalendar();
   }, []);
 
+  // OpenF1 returns the session timestamp as `date_start` (not `utc_datetime`).
+  // Guard against missing/invalid values so we render "TBD" instead of the
+  // literal string "Invalid Date".
   const formatToIST = (utcString) => {
-    try {
-      const parsedDate = new Date(utcString);
-      return parsedDate.toLocaleString('en-IN', {
-        timeZone: 'Asia/Kolkata',
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true
-      });
-    } catch (e) {
-      return utcString;
-    }
+    if (!utcString) return 'TBD';
+
+    const parsedDate = new Date(utcString);
+    if (isNaN(parsedDate.getTime())) return 'TBD';
+
+    return parsedDate.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
   };
 
   if (loading) return <div className="text-center py-10 text-slate-500">Loading 2026 Calendar...</div>;
@@ -83,7 +86,7 @@ export default function CalendarView({ onRaceClick, navigateToSession }) {
             meetingKeys.map((key) => {
               const sessions = groupedSessions[key];
               const name = meetingsMap[key] || `Meeting ${key}`;
-              const firstSessionDate = sessions[0]?.utc_datetime;
+              const firstSessionDate = sessions[0]?.date_start;
 
               return (
                 <div
@@ -105,7 +108,7 @@ export default function CalendarView({ onRaceClick, navigateToSession }) {
                   </div>
                   <div className="flex justify-between items-center mt-4">
                     <div className="text-[11px] font-mono text-slate-400">
-                      🇮🇳 {firstSessionDate ? formatToIST(firstSessionDate) : 'TBD'}
+                      🇮🇳 {formatToIST(firstSessionDate)}
                     </div>
                     <span className="text-[9px] font-mono bg-red-950/40 border border-red-900/40 text-red-400 px-2 py-1 rounded">
                       VIEW SESSIONS ➔
@@ -160,7 +163,7 @@ export default function CalendarView({ onRaceClick, navigateToSession }) {
                     {session.session_name}
                   </h4>
                   <p className="text-xs text-slate-500 font-mono">
-                    {formatToIST(session.utc_datetime)}
+                    {formatToIST(session.date_start)}
                   </p>
                 </div>
               </div>

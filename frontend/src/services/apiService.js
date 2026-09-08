@@ -53,7 +53,7 @@ export const apiService = {
     const sessions = await this.getSessions(2026);
     const session = sessions.find(s =>
       (s.session_name?.toLowerCase().includes(sessionType.toLowerCase())) &&
-      (date ? s.utc_datetime?.startsWith(date) : true)
+      (date ? s.date_start?.startsWith(date) : true) // OpenF1 field is `date_start`, not `utc_datetime`
     );
     return session ? session.session_key : null;
   },
@@ -86,5 +86,12 @@ export const apiService = {
 
   async getDriverTelemetry(sessionKey, driverNumber) {
     return fetchWithRetry(`${OPENF1_BASE}/car_data?session_key=${sessionKey}&driver_number=${driverNumber}`);
+  },
+
+  // Official classification: position, gap_to_leader, number_of_laps, dnf/dns/dsq,
+  // and `duration` (a 3-element Q1/Q2/Q3 array for Qualifying, a single total-time
+  // number for Race/Practice). This is the real source for standings — never mock it.
+  async getSessionResult(sessionKey) {
+    return fetchWithRetry(`${OPENF1_BASE}/session_result?session_key=${sessionKey}`);
   },
 };

@@ -1,167 +1,585 @@
 import React, { useState, useEffect } from 'react';
-import { apiService } from '../services/apiService';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, Legend } from 'recharts';
+import axios from 'axios';
 
-export default function SessionAnalyticsView({ session, roundId }) {
-  const [data, setData] = useState({
-    topLaps: [],
-    telemetry: [],
-    stints: [],
-    pitStops: [],
-    totalLaps: 0,
-    loading: true,
-    error: null
-  });
+/**
+ * SessionAnalysisView
+ * -----------------------------------------------------------------------
+ * F1 2026 Analytical Dashboard — modular, lazy-loaded session viewer.
+ *
+ * Design goal: NEVER fetch anything until the user actively asks for it.
+ * Each sub-tab owns its own fetch effect, gated on (a) being the active
+ * tab and (b) not already holding fresh data for the current sessionKey.
+ * This keeps OpenF1 request volume low and avoids HTTP 429s.
+ *
+ * Props:
+ *   sessionKey (number|string) — the OpenF1 session_key to analyze.
+ * -----------------------------------------------------------------------
+ */
 
-  useEffect(() => {
-    async function loadAnalytics() {
-      setData(prev => ({ ...prev, loading: true, error: null }));
-      try {
-        const sessionKey = await apiService.getSessionKey(session.type, session.utc_datetime);
-        if (!sessionKey) throw new Error(`No session key found for ${session.type} on ${session.utc_datetime || 'this date'}`);
+const OPENF1_BASE = 'https://api.openf1.org/v1';
 
-        const [laps, stints] = await Promise.all([
-          apiService.getSessionLaps(sessionKey),
-          apiService.getSessionStints(sessionKey)
-        ]);
+/* -------------------------------------------------------------------- */
+/* Networking                                                            */
+/* -------------------------------------------------------------------- */
 
-        // 1. Process Top 3 Laps
-        const lapTimes = laps.map(l => ({
-          driver: `Driver ${l.driver_number}`,
-          time: l.lap_duration
-        })).sort((a, b) => a.time - b.time).slice(0, 3);
+async function fetchWithRetry(url, params = {}, retries = 3, backoff = 1000) {
+  try {
+    const response = await axios.get(url, { params });
+    return response.data;
+  } catch (error) {
+    const status = error.response?.status;
 
-        // 2. Process Telemetry for the fastest driver
-        const fastestDriverNum = laps.sort((a, b) => a.lap_duration - b.lap_duration)[0]?.driver_number;
-        let telemetryData = [];
-        if (fastestDriverNum) {
-          const telemetry = await apiService.getDriverTelemetry(sessionKey, fastestDriverNum);
-          telemetryData = telemetry.map((t, idx) => ({
-            index: idx,
-            speed: t.speed,
-            brake: t.brake,
-            throttle: t.throttle
-          }));
-        }
-
-        // 3. Race specific data
-        let pitStops = [];
-        let totalLaps = 0;
-        if (session.type === 'Race') {
-          pitStops = await apiService.getPitStops(roundId);
-          totalLaps = Math.max(...laps.map(l => l.lap_number), 0);
-        }
-
-        setData({
-          topLaps: lapTimes,
-          telemetry: telemetryData,
-          stints: stints,
-          pitStops: pitStops,
-          totalLaps: totalLaps,
-          loading: false,
-          error: null
-        });
-      } catch (err) {
-        setData(prev => ({ ...prev, loading: false, error: err.message }));
-      }
+    if (status === 429 && retries > 0) {
+      const retryAfterHeader = error.response?.headers?.['retry-after'];
+      const waitTime = retryAfterHeader ? parseInt(retryAfterHeader, 10) * 1000 : backoff;
+      console.warn(`Rate limited (429) on ${url}. Retrying in ${waitTime}ms... (${retries} left)`);
+      await new Promise((resolve) => setTimeout(resolve, waitTime));
+      return fetchWithRetry(url, params, retries - 1, backoff * 2);
     }
-    loadAnalytics();
-  }, [session, roundId]);
 
-  if (data.loading) return <div className="flex items-center justify-center h-full py-20 text-slate-500 font-mono text-xs">SYNCING SESSION DATA...</div>;
-  if (data.error) return <div className="flex items-center justify-center h-full py-20 text-red-400 text-center px-4 font-mono text-xs">{data.error}</div>;
+    if (!error.response && retries > 0) {
+      // Network-level failure (timeout, DNS, offline) — retry with backoff.
+      await new Promise((resolve) => setTimeout(resolve, backoff));
+      return fetchWithRetry(url, params, retries - 1, backoff * 2);
+    }
+
+    throw new Error(
+      error.response ? `API Error: ${error.response.status} ${error.response.statusText}` : error.message
+    );
+  }
+}
+
+/* -------------------------------------------------------------------- */
+/* Formatting helpers                                                    */
+/* -------------------------------------------------------------------- */
+
+const formatLapTime = (seconds) => {
+  if (seconds === null || seconds === undefined || isNaN(seconds)) return '—';
+  const mins = Math.floor(seconds / 60);
+  const secs = (seconds % 60).toFixed(3);
+  return `${mins}:${secs.padStart(6, '0')}`;
+};
+
+const formatGap = (gap) => {
+  if (gap === null || gap === undefined || gap === '') return '—';
+  if (typeof gap === 'string') return gap;
+  if (isNaN(gap)) return '—';
+  const num = Number(gap);
+  if (Math.abs(num) < 0.0005) return 'LEADER';
+  return `+${num.toFixed(3)}s`;
+};
+
+const SEGMENT_COLOR_MAP = {
+  2048: 'bg-amber-400',
+  2049: 'bg-emerald-500',
+  2051: 'bg-purple-500',
+  2052: 'bg-purple-500',
+  2064: 'bg-zinc-600',
+};
+
+const getSegmentColor = (code) => {
+  if (code === null || code === undefined || code === 0) return 'bg-zinc-800';
+  return SEGMENT_COLOR_MAP[code] || 'bg-zinc-800';
+};
+
+const compoundColor = (compound) => {
+  switch ((compound || '').toUpperCase()) {
+    case 'SOFT':
+      return 'bg-red-600';
+    case 'MEDIUM':
+      return 'bg-yellow-400';
+    case 'HARD':
+      return 'bg-slate-200';
+    case 'INTERMEDIATE':
+      return 'bg-emerald-500';
+    case 'WET':
+      return 'bg-blue-600';
+    default:
+      return 'bg-zinc-600';
+  }
+};
+
+/* -------------------------------------------------------------------- */
+/* Small shared UI atoms                                                 */
+/* -------------------------------------------------------------------- */
+
+function LoadingIndicator({ text }) {
+  return (
+    <div className="flex items-center justify-center gap-3 py-16 text-slate-500">
+      <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" />
+      <span className="text-xs font-mono uppercase tracking-widest">{text}</span>
+    </div>
+  );
+}
+
+function ErrorBox({ message }) {
+  return (
+    <div className="flex flex-col items-center justify-center py-16 gap-2">
+      <span className="text-xs font-mono uppercase tracking-widest text-red-400">Request Failed</span>
+      <span className="text-[11px] text-red-400/70 font-mono">{message}</span>
+    </div>
+  );
+}
+
+function EmptyBox({ text }) {
+  return (
+    <div className="flex items-center justify-center py-16 text-slate-600 text-xs font-mono uppercase tracking-widest">
+      {text}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------- */
+/* TAB 1: Leaderboard                                                    */
+/* -------------------------------------------------------------------- */
+
+function LeaderboardTab({ state }) {
+  if (state.loading) return <LoadingIndicator text="Fetching session results..." />;
+  if (state.error) return <ErrorBox message={state.error} />;
+  if (!state.loaded || state.data.length === 0) {
+    return <EmptyBox text="No leaderboard data available for this session." />;
+  }
+
+  const hasQualiSegments = state.data.some((row) => Array.isArray(row.duration) && row.duration.length > 1);
 
   return (
-    <div className="space-y-8">
-      {/* TOP 3 LAPS CHART */}
-      <section className="bg-slate-900/50 border border-slate-800 p-4 rounded-xl">
-        <h3 className="text-xs font-black uppercase tracking-widest text-cyan-400 mb-6">Top 3 Fastest Laps</h3>
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data.topLaps}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="driver" stroke="#64748b" fontSize={10} />
-              <YAxis stroke="#64748b" fontSize={10} domain={['auto', 'auto']} />
-              <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #1e293b', color: '#f1f5f9', fontSize: 10 }} />
-              <Bar dataKey="time" fill="#ef4444" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      </section>
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse font-sans text-sm">
+        <thead className="text-slate-500 text-[10px] uppercase tracking-widest border-b border-slate-800">
+          <tr>
+            <th className="px-4 py-3 font-bold">Pos</th>
+            <th className="px-4 py-3 font-bold">Driver</th>
+            <th className="px-4 py-3 font-bold text-center">Laps</th>
+            {hasQualiSegments ? (
+              <>
+                <th className="px-4 py-3 font-bold text-right">Q1</th>
+                <th className="px-4 py-3 font-bold text-right">Q2</th>
+                <th className="px-4 py-3 font-bold text-right">Q3</th>
+              </>
+            ) : (
+              <th className="px-4 py-3 font-bold text-right">Best Time</th>
+            )}
+            <th className="px-4 py-3 font-bold text-right">Gap</th>
+          </tr>
+        </thead>
+        <tbody>
+          {state.data.map((row, idx) => {
+            const durations = Array.isArray(row.duration) ? row.duration : [];
+            const [q1, q2, q3] = durations;
+            const isDnf = row.dnf || row.dns || row.dsq;
 
-      {/* TELEMETRY CHART */}
-      <section className="bg-slate-900/50 border border-slate-800 p-4 rounded-xl">
-        <h3 className="text-xs font-black uppercase tracking-widest text-emerald-400 mb-6">Fastest Driver Telemetry</h3>
-        <div className="h-64 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={data.telemetry}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="index" hide />
-              <YAxis stroke="#64748b" fontSize={10} />
-              <Tooltip contentStyle={{ backgroundColor: '#0f172a', border: '1px solid #1e293b', color: '#f1f5f9', fontSize: 10 }} />
-              <Legend verticalAlign="top" height={36} />
-              <Line type="monotone" dataKey="speed" stroke="#ef4444" dot={false} strokeWidth={2} />
-              <Line type="monotone" dataKey="brake" stroke="#3b82f6" dot={false} strokeWidth={2} />
-              <Line type="monotone" dataKey="throttle" stroke="#10b981" dot={false} strokeWidth={2} />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </section>
+            return (
+              <tr
+                key={row.driver_number ?? idx}
+                className={`border-b border-slate-900 hover:bg-slate-900/40 transition-colors ${
+                  isDnf ? 'opacity-50' : ''
+                }`}
+              >
+                <td className="px-4 py-3 font-bold text-slate-400">{row.position ?? '—'}</td>
+                <td className="px-4 py-3 font-bold text-white">#{row.driver_number}</td>
+                <td className="px-4 py-3 text-center font-mono text-slate-300">{row.number_of_laps ?? '—'}</td>
+                {hasQualiSegments ? (
+                  <>
+                    <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q1)}</td>
+                    <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q2)}</td>
+                    <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q3)}</td>
+                  </>
+                ) : (
+                  <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q1)}</td>
+                )}
+                <td className="px-4 py-3 text-right font-mono text-slate-400">{formatGap(row.gap_to_leader)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
-      {/* TYRE STRATEGY & LAPS TABLE */}
-      <section className="bg-slate-900/50 border border-slate-800 p-4 rounded-xl">
-        <h3 className="text-xs font-black uppercase tracking-widest text-orange-400 mb-6">Driver Tyre Compounds & Stints</h3>
+/* -------------------------------------------------------------------- */
+/* TAB 2: Driver Lap Breakdown                                           */
+/* -------------------------------------------------------------------- */
+
+function SectorCell({ time, segments }) {
+  return (
+    <td className="px-3 py-3 align-top">
+      <div className="font-mono text-slate-300">{formatLapTime(time)}</div>
+      <div className="flex gap-0.5 mt-1.5">
+        {Array.isArray(segments) && segments.length > 0 ? (
+          segments.map((code, i) => (
+            <span key={i} className={`h-1.5 w-3 rounded-sm ${getSegmentColor(code)}`} />
+          ))
+        ) : (
+          <span className="h-1.5 w-3 rounded-sm bg-zinc-800" />
+        )}
+      </div>
+    </td>
+  );
+}
+
+function LapBreakdownTab({ driversState, selectedDriver, onSelectDriver, lapsState }) {
+  if (driversState.loading) return <LoadingIndicator text="Fetching driver roster..." />;
+  if (driversState.error) return <ErrorBox message={driversState.error} />;
+  if (!driversState.loaded || driversState.data.length === 0) {
+    return <EmptyBox text="No driver data available for this session." />;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center gap-3">
+        <label className="text-[10px] font-bold uppercase tracking-widest text-slate-500">Driver</label>
+        <select
+          value={selectedDriver ?? ''}
+          onChange={(e) => onSelectDriver(Number(e.target.value))}
+          className="bg-slate-900 border border-slate-800 rounded-lg text-sm font-bold py-2 px-3 outline-none cursor-pointer hover:border-red-500/50 transition-colors text-slate-100"
+        >
+          {driversState.data.map((d) => (
+            <option key={d.driver_number} value={d.driver_number} className="bg-slate-900">
+              #{d.driver_number} - {d.name_acronym} ({d.team_name})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {lapsState.loading && <LoadingIndicator text="Fetching lap telemetry..." />}
+      {lapsState.error && <ErrorBox message={lapsState.error} />}
+      {!lapsState.loading && !lapsState.error && lapsState.loaded && lapsState.data.length === 0 && (
+        <EmptyBox text="No lap data available for this driver." />
+      )}
+      {!lapsState.loading && !lapsState.error && lapsState.data.length > 0 && (
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs font-mono">
-            <thead className="bg-slate-950 text-slate-500 border-b border-slate-800 uppercase tracking-wider">
+          <table className="w-full text-left border-collapse font-sans text-xs">
+            <thead className="text-slate-500 text-[10px] uppercase tracking-widest border-b border-slate-800">
               <tr>
-                <th className="p-3">Driver</th>
-                <th className="p-3 text-center">Stint Laps</th>
-                <th className="p-3 text-center">Compound</th>
-                <th className="p-3 text-right">Tyre Age</th>
+                <th className="px-3 py-3 font-bold">Lap</th>
+                <th className="px-3 py-3 font-bold text-right">Lap Time</th>
+                <th className="px-3 py-3 font-bold">Sector 1</th>
+                <th className="px-3 py-3 font-bold">Sector 2</th>
+                <th className="px-3 py-3 font-bold">Sector 3</th>
+                <th className="px-3 py-3 font-bold text-right">Speed Trap</th>
+                <th className="px-3 py-3 font-bold text-center">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/40">
-              {data.stints.map((s, idx) => (
-                <tr key={idx} className="hover:bg-slate-800/20">
-                  <td className="p-3 text-slate-300">Driver {s.driver_number}</td>
-                  <td className="p-3 text-center text-slate-400">{s.stint_end_lap - s.stint_start_lap + 1}</td>
-                  <td className="p-3 text-center font-bold text-orange-400">{s.compound}</td>
-                  <td className="p-3 text-right text-slate-400">{s.tyre_life} laps</td>
-                </tr>
-              ))}
+            <tbody>
+              {lapsState.data.map((lap) => {
+                const rowShade = lap.isPitInLap
+                  ? 'bg-red-950/20'
+                  : lap.is_pit_out_lap
+                  ? 'bg-amber-950/20'
+                  : '';
+                return (
+                  <tr
+                    key={lap.lap_number}
+                    className={`border-b border-slate-900 hover:bg-slate-900/40 transition-colors ${rowShade}`}
+                  >
+                    <td className="px-3 py-3 font-bold text-slate-300 align-top">{lap.lap_number}</td>
+                    <td className="px-3 py-3 text-right font-mono text-white font-semibold align-top">
+                      {formatLapTime(lap.lap_duration)}
+                    </td>
+                    <SectorCell time={lap.duration_sector_1} segments={lap.segments_sector_1} />
+                    <SectorCell time={lap.duration_sector_2} segments={lap.segments_sector_2} />
+                    <SectorCell time={lap.duration_sector_3} segments={lap.segments_sector_3} />
+                    <td className="px-3 py-3 text-right font-mono text-slate-300 align-top">
+                      {lap.st_speed !== null && lap.st_speed !== undefined ? `${lap.st_speed} km/h` : '—'}
+                    </td>
+                    <td className="px-3 py-3 text-center align-top">
+                      {lap.isPitInLap && (
+                        <span className="inline-block px-2 py-0.5 rounded text-[9px] font-bold bg-red-600/20 text-red-400 border border-red-600/30">
+                          PIT IN
+                        </span>
+                      )}
+                      {lap.is_pit_out_lap && (
+                        <span className="inline-block px-2 py-0.5 rounded text-[9px] font-bold bg-amber-600/20 text-amber-400 border border-amber-600/30 ml-1">
+                          PIT OUT
+                        </span>
+                      )}
+                      {!lap.isPitInLap && !lap.is_pit_out_lap && <span className="text-slate-700">—</span>}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
-      </section>
+      )}
+    </div>
+  );
+}
 
-      {/* RACE SPECIFICS */}
-      {session.type === 'Race' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-slate-900/50 border border-slate-800 p-4 rounded-xl">
-            <h3 className="text-xs font-black uppercase tracking-widest text-slate-400 mb-4">Race Stats</h3>
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-slate-500">Total Laps Completed:</span>
-              <span className="text-lg font-mono font-bold text-white">{data.totalLaps}</span>
-            </div>
+/* -------------------------------------------------------------------- */
+/* TAB 3: Tyre Stints                                                    */
+/* -------------------------------------------------------------------- */
+
+function StintsTab({ state }) {
+  if (state.loading) return <LoadingIndicator text="Fetching tyre stint data..." />;
+  if (state.error) return <ErrorBox message={state.error} />;
+  if (!state.loaded || state.data.length === 0) {
+    return <EmptyBox text="No stint data available for this session." />;
+  }
+
+  const sorted = [...state.data].sort(
+    (a, b) => a.driver_number - b.driver_number || a.stint_number - b.stint_number
+  );
+  const maxLap = Math.max(...sorted.map((s) => s.lap_end ?? 0), 1);
+
+  const byDriver = sorted.reduce((acc, s) => {
+    acc[s.driver_number] = acc[s.driver_number] || [];
+    acc[s.driver_number].push(s);
+    return acc;
+  }, {});
+
+  return (
+    <div className="space-y-4">
+      {Object.entries(byDriver).map(([driverNumber, stints]) => (
+        <div key={driverNumber} className="bg-slate-900/40 border border-slate-800 rounded-lg p-4">
+          <div className="flex items-center justify-between mb-3">
+            <span className="text-sm font-bold text-white">Driver #{driverNumber}</span>
+            <span className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">
+              {stints.length} stint{stints.length > 1 ? 's' : ''}
+            </span>
           </div>
-          <div className="bg-slate-900/50 border border-slate-800 p-4 rounded-xl">
-            <h3 className="text-xs font-black uppercase tracking-widest text-slate-400 mb-4">Pit Stop Log</h3>
-            <div className="max-h-32 overflow-y-auto space-y-2">
-              {data.pitStops.length > 0 ? (
-                data.pitStops.map((p, idx) => (
-                  <div key={idx} className="flex justify-between text-[10px] font-mono border-b border-slate-800 py-1">
-                    <span className="text-slate-400">Lap {p.stop}</span>
-                    <span className="text-emerald-400">{p.duration}s</span>
-                  </div>
-                ))
-              ) : (
-                <div className="text-slate-600 text-center py-2">No pit stop data available.</div>
-              )}
-            </div>
+
+          <div className="relative h-6 w-full bg-slate-950 rounded overflow-hidden flex">
+            {stints.map((s, idx) => {
+              const startLap = s.lap_start ?? 0;
+              const endLap = s.lap_end ?? startLap;
+              const widthPct = ((endLap - startLap + 1) / maxLap) * 100;
+              return (
+                <div
+                  key={idx}
+                  className={`h-full flex items-center justify-center text-[9px] font-black text-black/80 ${compoundColor(
+                    s.compound
+                  )}`}
+                  style={{ width: `${Math.max(widthPct, 4)}%` }}
+                  title={`${s.compound} | Laps ${startLap}-${endLap} | Tyre age at start: ${
+                    s.tyre_age_at_start ?? 'N/A'
+                  }`}
+                >
+                  {s.compound?.charAt(0) ?? '?'}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[10px] text-slate-500 font-mono">
+            {stints.map((s, idx) => (
+              <span key={idx}>
+                Stint {s.stint_number}: L{s.lap_start}–{s.lap_end} · {s.compound}
+              </span>
+            ))}
           </div>
         </div>
-      )}
+      ))}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------- */
+/* Root component                                                        */
+/* -------------------------------------------------------------------- */
+
+const TABS = [
+  { id: 'leaderboard', label: 'Leaderboard' },
+  { id: 'laps', label: 'Driver Lap Breakdown' },
+  { id: 'stints', label: 'Tyre Stints' },
+];
+
+export default function SessionAnalysisView({ sessionKey }) {
+  const [activeTab, setActiveTab] = useState('leaderboard');
+
+  const [leaderboardState, setLeaderboardState] = useState({
+    sessionKey: null,
+    data: [],
+    loading: false,
+    error: null,
+    loaded: false,
+  });
+
+  const [driversState, setDriversState] = useState({
+    sessionKey: null,
+    data: [],
+    loading: false,
+    error: null,
+    loaded: false,
+  });
+
+  const [selectedDriver, setSelectedDriver] = useState(null);
+  const [lapsCache, setLapsCache] = useState({}); // key: `${sessionKey}:${driverNumber}`
+
+  const [stintsState, setStintsState] = useState({
+    sessionKey: null,
+    data: [],
+    loading: false,
+    error: null,
+    loaded: false,
+  });
+
+  // A new session invalidates the currently selected driver so Tab 2
+  // re-derives a fresh default (44, else first) once its driver list loads.
+  useEffect(() => {
+    setSelectedDriver(null);
+  }, [sessionKey]);
+
+  // --- TAB 1: Leaderboard ------------------------------------------------
+  useEffect(() => {
+    if (activeTab !== 'leaderboard' || !sessionKey) return;
+    if (leaderboardState.sessionKey === sessionKey && leaderboardState.loaded) return;
+
+    let cancelled = false;
+    setLeaderboardState((prev) => ({ ...prev, loading: true, error: null }));
+
+    fetchWithRetry(`${OPENF1_BASE}/session_result`, { session_key: sessionKey })
+      .then((data) => {
+        if (cancelled) return;
+        const sorted = [...data].sort((a, b) => (a.position ?? 999) - (b.position ?? 999));
+        setLeaderboardState({ sessionKey, data: sorted, loading: false, error: null, loaded: true });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLeaderboardState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, sessionKey]);
+
+  // --- TAB 2 / Step A: Drivers -------------------------------------------
+  useEffect(() => {
+    if (activeTab !== 'laps' || !sessionKey) return;
+    if (driversState.sessionKey === sessionKey && driversState.loaded) return;
+
+    let cancelled = false;
+    setDriversState((prev) => ({ ...prev, loading: true, error: null }));
+
+    fetchWithRetry(`${OPENF1_BASE}/drivers`, { session_key: sessionKey })
+      .then((data) => {
+        if (cancelled) return;
+        setDriversState({ sessionKey, data, loading: false, error: null, loaded: true });
+        if (data.length > 0) {
+          const defaultDriver = data.find((d) => d.driver_number === 44) || data[0];
+          setSelectedDriver((prev) => (prev !== null ? prev : defaultDriver.driver_number));
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setDriversState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, sessionKey]);
+
+  // --- TAB 2 / Step B: Laps for selected driver ---------------------------
+  useEffect(() => {
+    if (activeTab !== 'laps' || !sessionKey || !selectedDriver) return;
+    const cacheKey = `${sessionKey}:${selectedDriver}`;
+    const cached = lapsCache[cacheKey];
+    if (cached && cached.loaded) return;
+
+    let cancelled = false;
+    setLapsCache((prev) => ({
+      ...prev,
+      [cacheKey]: { ...(prev[cacheKey] || { data: [] }), loading: true, error: null },
+    }));
+
+    fetchWithRetry(`${OPENF1_BASE}/laps`, { session_key: sessionKey, driver_number: selectedDriver })
+      .then((data) => {
+        if (cancelled) return;
+        const sorted = [...data].sort((a, b) => a.lap_number - b.lap_number);
+        const withPitFlags = sorted.map((lap, idx) => ({
+          ...lap,
+          isPitInLap: sorted[idx + 1]?.is_pit_out_lap === true,
+        }));
+        setLapsCache((prev) => ({
+          ...prev,
+          [cacheKey]: { data: withPitFlags, loading: false, error: null, loaded: true },
+        }));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLapsCache((prev) => ({
+          ...prev,
+          [cacheKey]: { data: [], loading: false, error: err.message, loaded: false },
+        }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, sessionKey, selectedDriver]);
+
+  // --- TAB 3: Stints -------------------------------------------------------
+  useEffect(() => {
+    if (activeTab !== 'stints' || !sessionKey) return;
+    if (stintsState.sessionKey === sessionKey && stintsState.loaded) return;
+
+    let cancelled = false;
+    setStintsState((prev) => ({ ...prev, loading: true, error: null }));
+
+    fetchWithRetry(`${OPENF1_BASE}/stints`, { session_key: sessionKey })
+      .then((data) => {
+        if (cancelled) return;
+        setStintsState({ sessionKey, data, loading: false, error: null, loaded: true });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setStintsState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, sessionKey]);
+
+  const currentLapsKey = `${sessionKey}:${selectedDriver}`;
+  const currentLapsState = lapsCache[currentLapsKey] || { data: [], loading: false, error: null, loaded: false };
+
+  if (!sessionKey) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 bg-slate-950 rounded-xl border border-slate-800 text-slate-600">
+        <p className="font-mono text-xs uppercase tracking-widest">No session selected</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full bg-slate-950 text-slate-100 rounded-xl border border-slate-800 overflow-hidden">
+      {/* Sub-tab navigation */}
+      <div className="flex border-b border-slate-800 bg-slate-900/60 overflow-x-auto">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={`px-5 py-3 text-xs font-bold uppercase tracking-widest transition-colors border-b-2 whitespace-nowrap ${
+              activeTab === tab.id
+                ? 'text-white border-red-600 bg-slate-950'
+                : 'text-slate-500 border-transparent hover:text-slate-300 hover:bg-slate-900'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="p-6">
+        {activeTab === 'leaderboard' && <LeaderboardTab state={leaderboardState} />}
+        {activeTab === 'laps' && (
+          <LapBreakdownTab
+            driversState={driversState}
+            selectedDriver={selectedDriver}
+            onSelectDriver={setSelectedDriver}
+            lapsState={currentLapsState}
+          />
+        )}
+        {activeTab === 'stints' && <StintsTab state={stintsState} />}
+      </div>
     </div>
   );
 }
