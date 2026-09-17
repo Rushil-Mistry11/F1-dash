@@ -1,56 +1,83 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
-
-/**
- * SessionAnalysisView
- * -----------------------------------------------------------------------
- * F1 2026 Analytical Dashboard — modular, lazy-loaded session viewer.
- *
- * Design goal: NEVER fetch anything until the user actively asks for it.
- * Each sub-tab owns its own fetch effect, gated on (a) being the active
- * tab and (b) not already holding fresh data for the current sessionKey.
- * This keeps OpenF1 request volume low and avoids HTTP 429s.
- *
- * Props:
- *   sessionKey (number|string) — the OpenF1 session_key to analyze.
- * -----------------------------------------------------------------------
- */
 
 const OPENF1_BASE = 'https://api.openf1.org/v1';
 
 /* -------------------------------------------------------------------- */
-/* Networking                                                            */
+/* Request Queue & Network Manager                                     */
 /* -------------------------------------------------------------------- */
 
-async function fetchWithRetry(url, params = {}, retries = 3, backoff = 1000) {
-  try {
-    const response = await axios.get(url, { params });
-    return response.data;
-  } catch (error) {
-    const status = error.response?.status;
+// FIFO Queue mechanism to throttle requests sequentially
+class RequestQueue {
+  constructor(delayMs = 400) {
+    this.queue = [];
+    this.isProcessing = false;
+    this.delayMs = delayMs;
+  }
 
-    if (status === 429 && retries > 0) {
-      const retryAfterHeader = error.response?.headers?.['retry-after'];
-      const waitTime = retryAfterHeader ? parseInt(retryAfterHeader, 10) * 1000 : backoff;
-      console.warn(`Rate limited (429) on ${url}. Retrying in ${waitTime}ms... (${retries} left)`);
-      await new Promise((resolve) => setTimeout(resolve, waitTime));
-      return fetchWithRetry(url, params, retries - 1, backoff * 2);
+  enqueue(requestFn) {
+    return new Promise((resolve, reject) => {
+      this.queue.push({ requestFn, resolve, reject });
+      this.processNext();
+    });
+  }
+
+  async processNext() {
+    if (this.isProcessing || this.queue.length === 0) return;
+
+    this.isProcessing = true;
+    const { requestFn, resolve, reject } = this.queue.shift();
+
+    try {
+      const result = await requestFn();
+      resolve(result);
+    } catch (error) {
+      reject(error);
+    } finally {
+      // Pause before executing the next queued request to respect rate limits
+      setTimeout(() => {
+        this.isProcessing = false;
+        this.processNext();
+      }, this.delayMs);
     }
-
-    if (!error.response && retries > 0) {
-      // Network-level failure (timeout, DNS, offline) — retry with backoff.
-      await new Promise((resolve) => setTimeout(resolve, backoff));
-      return fetchWithRetry(url, params, retries - 1, backoff * 2);
-    }
-
-    throw new Error(
-      error.response ? `API Error: ${error.response.status} ${error.response.statusText}` : error.message
-    );
   }
 }
 
+const apiQueue = new RequestQueue(400);
+
+async function fetchWithRetry(url, params = {}, retries = 3, backoff = 1200, cancelToken = null) {
+  return apiQueue.enqueue(async () => {
+    const executeRequest = async (currentRetries, currentBackoff) => {
+      try {
+        const response = await axios.get(url, { params, cancelToken });
+        return response.data;
+      } catch (error) {
+        if (axios.isCancel(error)) {
+          throw error;
+        }
+
+        const status = error.response?.status;
+
+        if (status === 429 && currentRetries > 0) {
+          const retryAfterHeader = error.response?.headers?.['retry-after'];
+          const waitTime = retryAfterHeader ? parseInt(retryAfterHeader, 10) * 1000 : currentBackoff;
+          
+          console.warn(`Rate limited (429) on ${url}. Retrying in ${waitTime}ms... (${currentRetries} left)`);
+          await new Promise((resolve) => setTimeout(resolve, waitTime));
+          
+          return executeRequest(currentRetries - 1, currentBackoff * 2);
+        }
+
+        throw error;
+      }
+    };
+
+    return executeRequest(retries, backoff);
+  });
+}
+
 /* -------------------------------------------------------------------- */
-/* Formatting helpers                                                    */
+/* Formatting Helpers                                                   */
 /* -------------------------------------------------------------------- */
 
 const formatLapTime = (seconds) => {
@@ -60,10 +87,28 @@ const formatLapTime = (seconds) => {
   return `${mins}:${secs.padStart(6, '0')}`;
 };
 
+const formatDuration = (seconds) => {
+  if (seconds === null || seconds === undefined || isNaN(seconds)) return '—';
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = (seconds % 60).toFixed(3);
+
+  if (hrs > 0) {
+    return `${hrs}:${mins.toString().padStart(2, '0')}:${secs.padStart(6, '0')}`;
+  }
+  return `${mins}:${secs.padStart(6, '0')}`;
+};
+
 const formatGap = (gap) => {
   if (gap === null || gap === undefined || gap === '') return '—';
   if (typeof gap === 'string') return gap;
-  if (isNaN(gap)) return '—';
+
+  if (Array.isArray(gap)) {
+    const validGaps = gap.filter((g) => g !== null && g !== undefined && !isNaN(g));
+    gap = validGaps.length > 0 ? validGaps[validGaps.length - 1] : null;
+  }
+
+  if (gap === null || isNaN(gap)) return '—';
   const num = Number(gap);
   if (Math.abs(num) < 0.0005) return 'LEADER';
   return `+${num.toFixed(3)}s`;
@@ -85,22 +130,88 @@ const getSegmentColor = (code) => {
 const compoundColor = (compound) => {
   switch ((compound || '').toUpperCase()) {
     case 'SOFT':
-      return 'bg-red-600';
+      return 'bg-red-600 text-white';
     case 'MEDIUM':
-      return 'bg-yellow-400';
+      return 'bg-yellow-400 text-black';
     case 'HARD':
-      return 'bg-slate-200';
+      return 'bg-slate-200 text-black';
     case 'INTERMEDIATE':
-      return 'bg-emerald-500';
+      return 'bg-emerald-500 text-black';
     case 'WET':
-      return 'bg-blue-600';
+      return 'bg-blue-600 text-white';
     default:
-      return 'bg-zinc-600';
+      return 'bg-zinc-700 text-slate-300';
   }
 };
 
+const getTeamColorStyle = (teamHex) => {
+  if (!teamHex) return { backgroundColor: '#334155', color: '#ffffff' };
+  const hex = teamHex.startsWith('#') ? teamHex : `#${teamHex}`;
+  
+  const cleanHex = hex.replace('#', '');
+  const r = parseInt(cleanHex.substring(0, 2), 16) || 0;
+  const g = parseInt(cleanHex.substring(2, 4), 16) || 0;
+  const b = parseInt(cleanHex.substring(4, 6), 16) || 0;
+  const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+  
+  return {
+    backgroundColor: hex,
+    color: brightness > 140 ? '#000000' : '#ffffff',
+  };
+};
+
 /* -------------------------------------------------------------------- */
-/* Small shared UI atoms                                                 */
+/* Leaderboard Calculations                                            */
+/* -------------------------------------------------------------------- */
+
+function getBestSegment(row) {
+  const durations = Array.isArray(row.duration) ? row.duration : [];
+  for (let i = durations.length - 1; i >= 0; i--) {
+    const t = durations[i];
+    if (t !== null && t !== undefined && !isNaN(t)) {
+      return { time: t, segmentIndex: i };
+    }
+  }
+  return { time: null, segmentIndex: -1 };
+}
+
+function withComputedGaps(rows, hasQualiSegments) {
+  return rows.map((row) => {
+    let rawGap = row.gap_to_leader;
+
+    if (Array.isArray(rawGap)) {
+      const validGaps = rawGap.filter((g) => g !== null && g !== undefined && !isNaN(g));
+      rawGap = validGaps.length > 0 ? validGaps[validGaps.length - 1] : null;
+    }
+
+    if (rawGap !== null && rawGap !== undefined && rawGap !== '') {
+      return { ...row, displayGap: rawGap };
+    }
+
+    if (!hasQualiSegments) {
+      return { ...row, displayGap: null };
+    }
+
+    const { time, segmentIndex } = getBestSegment(row);
+    if (time === null || segmentIndex === -1) {
+      return { ...row, displayGap: null };
+    }
+
+    const segmentTimes = rows
+      .map((r) => (Array.isArray(r.duration) ? r.duration[segmentIndex] : null))
+      .filter((t) => t !== null && t !== undefined && !isNaN(t));
+
+    if (segmentTimes.length === 0) {
+      return { ...row, displayGap: null };
+    }
+
+    const fastest = Math.min(...segmentTimes);
+    return { ...row, displayGap: time - fastest };
+  });
+}
+
+/* -------------------------------------------------------------------- */
+/* UI Elements                                                          */
 /* -------------------------------------------------------------------- */
 
 function LoadingIndicator({ text }) {
@@ -130,17 +241,36 @@ function EmptyBox({ text }) {
 }
 
 /* -------------------------------------------------------------------- */
-/* TAB 1: Leaderboard                                                    */
+/* Tabs Component Implementation                                       */
 /* -------------------------------------------------------------------- */
 
-function LeaderboardTab({ state }) {
+function LeaderboardTab({ state, sessionType, driversMap }) {
+  const isRaceSession = useMemo(() => {
+    return (sessionType || '').toLowerCase() === 'race';
+  }, [sessionType]);
+
+  const hasQualiSegments = useMemo(
+    () => state.data.some((row) => Array.isArray(row.duration) && row.duration.length > 1),
+    [state.data]
+  );
+
+  const rows = useMemo(
+    () => withComputedGaps(state.data, hasQualiSegments),
+    [state.data, hasQualiSegments]
+  );
+
   if (state.loading) return <LoadingIndicator text="Fetching session results..." />;
   if (state.error) return <ErrorBox message={state.error} />;
   if (!state.loaded || state.data.length === 0) {
     return <EmptyBox text="No leaderboard data available for this session." />;
   }
 
-  const hasQualiSegments = state.data.some((row) => Array.isArray(row.duration) && row.duration.length > 1);
+  const getStatusBadge = (row) => {
+    if (row.dnf) return <span className="text-red-400 font-bold">DNF</span>;
+    if (row.dns) return <span className="text-amber-400 font-bold">DNS</span>;
+    if (row.dsq) return <span className="text-purple-400 font-bold">DSQ</span>;
+    return <span className="text-emerald-400 font-semibold">FINISHED</span>;
+  };
 
   return (
     <div className="overflow-x-auto">
@@ -156,27 +286,44 @@ function LeaderboardTab({ state }) {
                 <th className="px-4 py-3 font-bold text-right">Q2</th>
                 <th className="px-4 py-3 font-bold text-right">Q3</th>
               </>
+            ) : isRaceSession ? (
+              <th className="px-4 py-3 font-bold text-right">Total Duration</th>
             ) : (
               <th className="px-4 py-3 font-bold text-right">Best Time</th>
             )}
             <th className="px-4 py-3 font-bold text-right">Gap</th>
+            <th className="px-4 py-3 font-bold text-center">Status</th>
           </tr>
         </thead>
         <tbody>
-          {state.data.map((row, idx) => {
+          {rows.map((row, idx) => {
             const durations = Array.isArray(row.duration) ? row.duration : [];
             const [q1, q2, q3] = durations;
             const isDnf = row.dnf || row.dns || row.dsq;
+            
+            const driverInfo = driversMap[row.driver_number] || {};
+            const acronym = driverInfo.name_acronym || `#${row.driver_number}`;
+            const teamStyle = getTeamColorStyle(driverInfo.team_colour);
 
             return (
               <tr
                 key={row.driver_number ?? idx}
                 className={`border-b border-slate-900 hover:bg-slate-900/40 transition-colors ${
-                  isDnf ? 'opacity-50' : ''
+                  isDnf ? 'opacity-60' : ''
                 }`}
               >
                 <td className="px-4 py-3 font-bold text-slate-400">{row.position ?? '—'}</td>
-                <td className="px-4 py-3 font-bold text-white">#{row.driver_number}</td>
+                <td className="px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="px-2 py-0.5 rounded text-xs font-black tracking-wide uppercase shadow-sm"
+                      style={teamStyle}
+                    >
+                      {acronym}
+                    </span>
+                    <span className="text-xs text-slate-400 font-mono">#{row.driver_number}</span>
+                  </div>
+                </td>
                 <td className="px-4 py-3 text-center font-mono text-slate-300">{row.number_of_laps ?? '—'}</td>
                 {hasQualiSegments ? (
                   <>
@@ -184,10 +331,19 @@ function LeaderboardTab({ state }) {
                     <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q2)}</td>
                     <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q3)}</td>
                   </>
+                ) : isRaceSession ? (
+                  <td className="px-4 py-3 text-right font-mono text-slate-300">
+                    {formatDuration(row.duration)}
+                  </td>
                 ) : (
-                  <td className="px-4 py-3 text-right font-mono text-slate-300">{formatLapTime(q1)}</td>
+                  <td className="px-4 py-3 text-right font-mono text-slate-300">
+                    {formatLapTime(row.duration)}
+                  </td>
                 )}
-                <td className="px-4 py-3 text-right font-mono text-slate-400">{formatGap(row.gap_to_leader)}</td>
+                <td className="px-4 py-3 text-right font-mono text-slate-400">{formatGap(row.displayGap)}</td>
+                <td className="px-4 py-3 text-center text-xs font-mono uppercase">
+                  {getStatusBadge(row)}
+                </td>
               </tr>
             );
           })}
@@ -196,10 +352,6 @@ function LeaderboardTab({ state }) {
     </div>
   );
 }
-
-/* -------------------------------------------------------------------- */
-/* TAB 2: Driver Lap Breakdown                                           */
-/* -------------------------------------------------------------------- */
 
 function SectorCell({ time, segments }) {
   return (
@@ -307,11 +459,7 @@ function LapBreakdownTab({ driversState, selectedDriver, onSelectDriver, lapsSta
   );
 }
 
-/* -------------------------------------------------------------------- */
-/* TAB 3: Tyre Stints                                                    */
-/* -------------------------------------------------------------------- */
-
-function StintsTab({ state }) {
+function StintsTab({ state, driversMap }) {
   if (state.loading) return <LoadingIndicator text="Fetching tyre stint data..." />;
   if (state.error) return <ErrorBox message={state.error} />;
   if (!state.loaded || state.data.length === 0) {
@@ -331,52 +479,75 @@ function StintsTab({ state }) {
 
   return (
     <div className="space-y-4">
-      {Object.entries(byDriver).map(([driverNumber, stints]) => (
-        <div key={driverNumber} className="bg-slate-900/40 border border-slate-800 rounded-lg p-4">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-sm font-bold text-white">Driver #{driverNumber}</span>
-            <span className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">
-              {stints.length} stint{stints.length > 1 ? 's' : ''}
-            </span>
-          </div>
+      {Object.entries(byDriver).map(([driverNumber, stints]) => {
+        const driverInfo = driversMap[driverNumber] || {};
+        const acronym = driverInfo.name_acronym || `#${driverNumber}`;
+        const teamStyle = getTeamColorStyle(driverInfo.team_colour);
 
-          <div className="relative h-6 w-full bg-slate-950 rounded overflow-hidden flex">
-            {stints.map((s, idx) => {
-              const startLap = s.lap_start ?? 0;
-              const endLap = s.lap_end ?? startLap;
-              const widthPct = ((endLap - startLap + 1) / maxLap) * 100;
-              return (
-                <div
-                  key={idx}
-                  className={`h-full flex items-center justify-center text-[9px] font-black text-black/80 ${compoundColor(
-                    s.compound
-                  )}`}
-                  style={{ width: `${Math.max(widthPct, 4)}%` }}
-                  title={`${s.compound} | Laps ${startLap}-${endLap} | Tyre age at start: ${
-                    s.tyre_age_at_start ?? 'N/A'
-                  }`}
-                >
-                  {s.compound?.charAt(0) ?? '?'}
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[10px] text-slate-500 font-mono">
-            {stints.map((s, idx) => (
-              <span key={idx}>
-                Stint {s.stint_number}: L{s.lap_start}–{s.lap_end} · {s.compound}
+        return (
+          <div key={driverNumber} className="bg-slate-900/40 border border-slate-800 rounded-lg p-4">
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded text-xs font-black uppercase shadow-sm" style={teamStyle}>
+                  {acronym}
+                </span>
+                <span className="text-sm font-bold text-white">#{driverNumber}</span>
+              </div>
+              <span className="text-[10px] text-slate-500 font-mono uppercase tracking-widest">
+                {stints.length} stint{stints.length > 1 ? 's' : ''}
               </span>
-            ))}
+            </div>
+
+            <div className="relative h-10 w-full bg-slate-950 rounded-lg overflow-hidden flex gap-0.5 p-0.5">
+              {stints.map((s, idx) => {
+                const startLap = s.lap_start ?? 0;
+                const endLap = s.lap_end ?? startLap;
+                const stintLaps = Math.max(endLap - startLap + 1, 1);
+                const widthPct = (stintLaps / maxLap) * 100;
+                const isNew = s.tyre_age_at_start === 0;
+                const compoundName = s.compound ? s.compound.toUpperCase() : 'UNKNOWN';
+
+                return (
+                  <div
+                    key={idx}
+                    className={`h-full flex flex-col items-center justify-center rounded transition-all ${compoundColor(
+                      s.compound
+                    )}`}
+                    style={{ width: `${Math.max(widthPct, 6)}%` }}
+                    title={`${compoundName} (${isNew ? 'NEW' : 'USED'}) | Laps ${startLap}-${endLap} (${stintLaps} laps)`}
+                  >
+                    <span className="text-xs font-black leading-tight">{stintLaps}</span>
+                    <span className="text-[8px] font-extrabold uppercase px-1 rounded bg-black/30 backdrop-blur-[1px]">
+                      {isNew ? 'NEW' : 'USED'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-[10px] text-slate-500 font-mono">
+              {stints.map((s, idx) => {
+                const isNew = s.tyre_age_at_start === 0;
+                const compoundName = s.compound ? s.compound.toUpperCase() : 'UNKNOWN';
+                return (
+                  <span key={idx}>
+                    Stint {s.stint_number}: L{s.lap_start}–{s.lap_end} · {compoundName}{' '}
+                    <span className={isNew ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                      ({isNew ? 'NEW' : 'USED'})
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
 /* -------------------------------------------------------------------- */
-/* Root component                                                        */
+/* Root Component                                                       */
 /* -------------------------------------------------------------------- */
 
 const TABS = [
@@ -385,8 +556,9 @@ const TABS = [
   { id: 'stints', label: 'Tyre Stints' },
 ];
 
-export default function SessionAnalysisView({ sessionKey }) {
+export default function SessionAnalysisView({ sessionKey, sessionType }) {
   const [activeTab, setActiveTab] = useState('leaderboard');
+  const [fetchedSessionType, setFetchedSessionType] = useState(sessionType || null);
 
   const [leaderboardState, setLeaderboardState] = useState({
     sessionKey: null,
@@ -405,7 +577,7 @@ export default function SessionAnalysisView({ sessionKey }) {
   });
 
   const [selectedDriver, setSelectedDriver] = useState(null);
-  const [lapsCache, setLapsCache] = useState({}); // key: `${sessionKey}:${driverNumber}`
+  const [lapsCache, setLapsCache] = useState({});
 
   const [stintsState, setStintsState] = useState({
     sessionKey: null,
@@ -415,48 +587,21 @@ export default function SessionAnalysisView({ sessionKey }) {
     loaded: false,
   });
 
-  // A new session invalidates the currently selected driver so Tab 2
-  // re-derives a fresh default (44, else first) once its driver list loads.
   useEffect(() => {
     setSelectedDriver(null);
-  }, [sessionKey]);
+    setFetchedSessionType(sessionType || null);
+  }, [sessionKey, sessionType]);
 
-  // --- TAB 1: Leaderboard ------------------------------------------------
+  // Global driver fetch with Axios CancelToken
   useEffect(() => {
-    if (activeTab !== 'leaderboard' || !sessionKey) return;
-    if (leaderboardState.sessionKey === sessionKey && leaderboardState.loaded) return;
-
-    let cancelled = false;
-    setLeaderboardState((prev) => ({ ...prev, loading: true, error: null }));
-
-    fetchWithRetry(`${OPENF1_BASE}/session_result`, { session_key: sessionKey })
-      .then((data) => {
-        if (cancelled) return;
-        const sorted = [...data].sort((a, b) => (a.position ?? 999) - (b.position ?? 999));
-        setLeaderboardState({ sessionKey, data: sorted, loading: false, error: null, loaded: true });
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setLeaderboardState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
-      });
-
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTab, sessionKey]);
-
-  // --- TAB 2 / Step A: Drivers -------------------------------------------
-  useEffect(() => {
-    if (activeTab !== 'laps' || !sessionKey) return;
+    if (!sessionKey) return;
     if (driversState.sessionKey === sessionKey && driversState.loaded) return;
 
-    let cancelled = false;
+    const cancelSource = axios.CancelToken.source();
     setDriversState((prev) => ({ ...prev, loading: true, error: null }));
 
-    fetchWithRetry(`${OPENF1_BASE}/drivers`, { session_key: sessionKey })
+    fetchWithRetry(`${OPENF1_BASE}/drivers`, { session_key: sessionKey }, 3, 1000, cancelSource.token)
       .then((data) => {
-        if (cancelled) return;
         setDriversState({ sessionKey, data, loading: false, error: null, loaded: true });
         if (data.length > 0) {
           const defaultDriver = data.find((d) => d.driver_number === 44) || data[0];
@@ -464,32 +609,86 @@ export default function SessionAnalysisView({ sessionKey }) {
         }
       })
       .catch((err) => {
-        if (cancelled) return;
-        setDriversState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+        if (!axios.isCancel(err)) {
+          setDriversState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+        }
       });
 
     return () => {
-      cancelled = true;
+      cancelSource.cancel('Session key changed');
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionKey]);
+
+  const driversMap = useMemo(() => {
+    return (driversState.data || []).reduce((acc, d) => {
+      acc[d.driver_number] = d;
+      return acc;
+    }, {});
+  }, [driversState.data]);
+
+  // Session metadata fetch if not provided
+  useEffect(() => {
+    if (!sessionKey || fetchedSessionType) return;
+
+    const cancelSource = axios.CancelToken.source();
+    fetchWithRetry(`${OPENF1_BASE}/sessions`, { session_key: sessionKey }, 3, 1000, cancelSource.token)
+      .then((data) => {
+        if (data && data.length > 0) {
+          setFetchedSessionType(data[0].session_type);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelSource.cancel('Session key changed');
+    };
+  }, [sessionKey, fetchedSessionType]);
+
+  // Tab 1: Leaderboard
+  useEffect(() => {
+    if (activeTab !== 'leaderboard' || !sessionKey) return;
+    if (leaderboardState.sessionKey === sessionKey && leaderboardState.loaded) return;
+
+    const cancelSource = axios.CancelToken.source();
+    setLeaderboardState((prev) => ({ ...prev, loading: true, error: null }));
+
+    fetchWithRetry(`${OPENF1_BASE}/session_result`, { session_key: sessionKey }, 3, 1000, cancelSource.token)
+      .then((data) => {
+        const sorted = [...data].sort((a, b) => (a.position ?? 999) - (b.position ?? 999));
+        setLeaderboardState({ sessionKey, data: sorted, loading: false, error: null, loaded: true });
+      })
+      .catch((err) => {
+        if (!axios.isCancel(err)) {
+          setLeaderboardState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+        }
+      });
+
+    return () => {
+      cancelSource.cancel('Tab switched or session key changed');
+    };
   }, [activeTab, sessionKey]);
 
-  // --- TAB 2 / Step B: Laps for selected driver ---------------------------
+  // Tab 2: Laps
   useEffect(() => {
     if (activeTab !== 'laps' || !sessionKey || !selectedDriver) return;
     const cacheKey = `${sessionKey}:${selectedDriver}`;
     const cached = lapsCache[cacheKey];
     if (cached && cached.loaded) return;
 
-    let cancelled = false;
+    const cancelSource = axios.CancelToken.source();
     setLapsCache((prev) => ({
       ...prev,
       [cacheKey]: { ...(prev[cacheKey] || { data: [] }), loading: true, error: null },
     }));
 
-    fetchWithRetry(`${OPENF1_BASE}/laps`, { session_key: sessionKey, driver_number: selectedDriver })
+    fetchWithRetry(
+      `${OPENF1_BASE}/laps`,
+      { session_key: sessionKey, driver_number: selectedDriver },
+      3,
+      1000,
+      cancelSource.token
+    )
       .then((data) => {
-        if (cancelled) return;
         const sorted = [...data].sort((a, b) => a.lap_number - b.lap_number);
         const withPitFlags = sorted.map((lap, idx) => ({
           ...lap,
@@ -501,41 +700,40 @@ export default function SessionAnalysisView({ sessionKey }) {
         }));
       })
       .catch((err) => {
-        if (cancelled) return;
-        setLapsCache((prev) => ({
-          ...prev,
-          [cacheKey]: { data: [], loading: false, error: err.message, loaded: false },
-        }));
+        if (!axios.isCancel(err)) {
+          setLapsCache((prev) => ({
+            ...prev,
+            [cacheKey]: { data: [], loading: false, error: err.message, loaded: false },
+          }));
+        }
       });
 
     return () => {
-      cancelled = true;
+      cancelSource.cancel('Driver or tab changed');
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, sessionKey, selectedDriver]);
 
-  // --- TAB 3: Stints -------------------------------------------------------
+  // Tab 3: Stints
   useEffect(() => {
     if (activeTab !== 'stints' || !sessionKey) return;
     if (stintsState.sessionKey === sessionKey && stintsState.loaded) return;
 
-    let cancelled = false;
+    const cancelSource = axios.CancelToken.source();
     setStintsState((prev) => ({ ...prev, loading: true, error: null }));
 
-    fetchWithRetry(`${OPENF1_BASE}/stints`, { session_key: sessionKey })
+    fetchWithRetry(`${OPENF1_BASE}/stints`, { session_key: sessionKey }, 3, 1000, cancelSource.token)
       .then((data) => {
-        if (cancelled) return;
         setStintsState({ sessionKey, data, loading: false, error: null, loaded: true });
       })
       .catch((err) => {
-        if (cancelled) return;
-        setStintsState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+        if (!axios.isCancel(err)) {
+          setStintsState({ sessionKey, data: [], loading: false, error: err.message, loaded: false });
+        }
       });
 
     return () => {
-      cancelled = true;
+      cancelSource.cancel('Tab switched or session key changed');
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, sessionKey]);
 
   const currentLapsKey = `${sessionKey}:${selectedDriver}`;
@@ -551,7 +749,6 @@ export default function SessionAnalysisView({ sessionKey }) {
 
   return (
     <div className="w-full bg-slate-950 text-slate-100 rounded-xl border border-slate-800 overflow-hidden">
-      {/* Sub-tab navigation */}
       <div className="flex border-b border-slate-800 bg-slate-900/60 overflow-x-auto">
         {TABS.map((tab) => (
           <button
@@ -569,7 +766,13 @@ export default function SessionAnalysisView({ sessionKey }) {
       </div>
 
       <div className="p-6">
-        {activeTab === 'leaderboard' && <LeaderboardTab state={leaderboardState} />}
+        {activeTab === 'leaderboard' && (
+          <LeaderboardTab
+            state={leaderboardState}
+            sessionType={fetchedSessionType}
+            driversMap={driversMap}
+          />
+        )}
         {activeTab === 'laps' && (
           <LapBreakdownTab
             driversState={driversState}
@@ -578,7 +781,9 @@ export default function SessionAnalysisView({ sessionKey }) {
             lapsState={currentLapsState}
           />
         )}
-        {activeTab === 'stints' && <StintsTab state={stintsState} />}
+        {activeTab === 'stints' && (
+          <StintsTab state={stintsState} driversMap={driversMap} />
+        )}
       </div>
     </div>
   );

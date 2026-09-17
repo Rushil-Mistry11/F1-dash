@@ -5,6 +5,7 @@ import StandingsView from './components/StandingsView';
 import CalendarView from './components/CalendarView';
 import RaceDetailModal from './components/RaceDetailModal';
 import F1WeekendDashboard from './components/F1WeekendDashboard';
+import RostersView from './components/RostersView';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
@@ -65,29 +66,35 @@ export default function App() {
           <h1 className="text-xl font-black text-red-500 tracking-wider">🏎️ F1 2026 HUB</h1>
           <p className="text-xs text-slate-400 mt-0.5">Professional Analytics & Season Standings</p>
         </div>
-        <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex gap-1">
+        <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex gap-1 overflow-x-auto">
           <button
             onClick={() => setActiveTab('standings')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeTab === 'standings' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'standings' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
           >
             📊 Standings
           </button>
           <button
             onClick={() => setActiveTab('calendar')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeTab === 'calendar' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'calendar' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
           >
             🗓️ Calendar
           </button>
           <button
             onClick={() => setActiveTab('weekend')}
-            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all ${activeTab === 'weekend' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
+            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'weekend' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
           >
             🏁 Weekend
+          </button>
+          <button
+            onClick={() => setActiveTab('rosters')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'rosters' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
+          >
+            👥 Rosters
           </button>
           {liveSession && (
             <button
               onClick={() => setActiveTab('live')}
-              className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all relative flex items-center gap-2 ${activeTab === 'live' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'} ${liveSession ? 'animate-pulse border border-red-500/50' : ''}`}
+              className={`px-4 py-2 rounded-lg text-xs font-bold uppercase transition-all relative flex items-center gap-2 whitespace-nowrap ${activeTab === 'live' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'} ${liveSession ? 'animate-pulse border border-red-500/50' : ''}`}
             >
               <span className="w-2 h-2 bg-red-500 rounded-full animate-ping absolute left-2 top-1/2 -translate-y-1/2"></span>
               <span className="ml-2">🔴 Live</span>
@@ -112,6 +119,7 @@ export default function App() {
             setActiveSessionKey={setActiveSessionKey}
           />
         )}
+        {activeTab === 'rosters' && <RostersView />}
         {activeTab === 'live' && (
           <div className="space-y-6">
             {liveSession ? <LiveLeaderboard /> : (
