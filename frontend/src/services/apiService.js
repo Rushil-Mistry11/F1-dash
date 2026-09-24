@@ -94,4 +94,24 @@ export const apiService = {
   async getSessionResult(sessionKey) {
     return fetchWithRetry(`${OPENF1_BASE}/session_result?session_key=${sessionKey}`);
   },
+
+  // --- DATE-RANGE-SCOPED TELEMETRY ---
+  // OpenF1 range filters are passed as `field>=`/`field<=` query keys, e.g.
+  // `?date>=2023-09-16T13:03:35.200&date<=2023-09-16T13:03:35.800`. These let
+  // us ask the API for just one lap's window instead of a whole session's
+  // worth of car_data/location and filtering it down client-side.
+
+  async getCarDataRange(sessionKey, driverNumber, dateStart, dateEnd) {
+    const url =
+      `${OPENF1_BASE}/car_data?session_key=${sessionKey}&driver_number=${driverNumber}` +
+      `&date>=${encodeURIComponent(dateStart)}&date<=${encodeURIComponent(dateEnd)}`;
+    return fetchWithRetry(url);
+  },
+
+  async getLocationData(sessionKey, driverNumber, dateStart, dateEnd) {
+    const url =
+      `${OPENF1_BASE}/location?session_key=${sessionKey}&driver_number=${driverNumber}` +
+      `&date>=${encodeURIComponent(dateStart)}&date<=${encodeURIComponent(dateEnd)}`;
+    return fetchWithRetry(url);
+  },
 };

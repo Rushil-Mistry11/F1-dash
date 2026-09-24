@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
+import LapComparisonTab from './LapComparisonTab';
 
 const OPENF1_BASE = 'https://api.openf1.org/v1';
 
@@ -61,10 +62,10 @@ async function fetchWithRetry(url, params = {}, retries = 3, backoff = 1200, can
         if (status === 429 && currentRetries > 0) {
           const retryAfterHeader = error.response?.headers?.['retry-after'];
           const waitTime = retryAfterHeader ? parseInt(retryAfterHeader, 10) * 1000 : currentBackoff;
-          
+
           console.warn(`Rate limited (429) on ${url}. Retrying in ${waitTime}ms... (${currentRetries} left)`);
           await new Promise((resolve) => setTimeout(resolve, waitTime));
-          
+
           return executeRequest(currentRetries - 1, currentBackoff * 2);
         }
 
@@ -147,13 +148,13 @@ const compoundColor = (compound) => {
 const getTeamColorStyle = (teamHex) => {
   if (!teamHex) return { backgroundColor: '#334155', color: '#ffffff' };
   const hex = teamHex.startsWith('#') ? teamHex : `#${teamHex}`;
-  
+
   const cleanHex = hex.replace('#', '');
   const r = parseInt(cleanHex.substring(0, 2), 16) || 0;
   const g = parseInt(cleanHex.substring(2, 4), 16) || 0;
   const b = parseInt(cleanHex.substring(4, 6), 16) || 0;
   const brightness = (r * 299 + g * 587 + b * 114) / 1000;
-  
+
   return {
     backgroundColor: hex,
     color: brightness > 140 ? '#000000' : '#ffffff',
@@ -300,7 +301,7 @@ function LeaderboardTab({ state, sessionType, driversMap }) {
             const durations = Array.isArray(row.duration) ? row.duration : [];
             const [q1, q2, q3] = durations;
             const isDnf = row.dnf || row.dns || row.dsq;
-            
+
             const driverInfo = driversMap[row.driver_number] || {};
             const acronym = driverInfo.name_acronym || `#${row.driver_number}`;
             const teamStyle = getTeamColorStyle(driverInfo.team_colour);
@@ -308,9 +309,8 @@ function LeaderboardTab({ state, sessionType, driversMap }) {
             return (
               <tr
                 key={row.driver_number ?? idx}
-                className={`border-b border-slate-900 hover:bg-slate-900/40 transition-colors ${
-                  isDnf ? 'opacity-60' : ''
-                }`}
+                className={`border-b border-slate-900 hover:bg-slate-900/40 transition-colors ${isDnf ? 'opacity-60' : ''
+                  }`}
               >
                 <td className="px-4 py-3 font-bold text-slate-400">{row.position ?? '—'}</td>
                 <td className="px-4 py-3">
@@ -418,8 +418,8 @@ function LapBreakdownTab({ driversState, selectedDriver, onSelectDriver, lapsSta
                 const rowShade = lap.isPitInLap
                   ? 'bg-red-950/20'
                   : lap.is_pit_out_lap
-                  ? 'bg-amber-950/20'
-                  : '';
+                    ? 'bg-amber-950/20'
+                    : '';
                 return (
                   <tr
                     key={lap.lap_number}
@@ -554,6 +554,7 @@ const TABS = [
   { id: 'leaderboard', label: 'Leaderboard' },
   { id: 'laps', label: 'Driver Lap Breakdown' },
   { id: 'stints', label: 'Tyre Stints' },
+  { id: 'comparison', label: 'Lap Comparison' },
 ];
 
 export default function SessionAnalysisView({ sessionKey, sessionType }) {
@@ -626,6 +627,33 @@ export default function SessionAnalysisView({ sessionKey, sessionType }) {
     }, {});
   }, [driversState.data]);
 
+  const driversWithPositionsState = useMemo(() => {
+    if (!leaderboardState.loaded || leaderboardState.data.length === 0) {
+      return driversState;
+    }
+
+    const mergedData = leaderboardState.data
+      .map((lb) => {
+        const info = driversMap[lb.driver_number] || {};
+        return {
+          ...info,
+          driver_number: lb.driver_number,
+          position: lb.position ?? 999,
+          name_acronym: info.name_acronym || `#${lb.driver_number}`,
+          team_colour: info.team_colour || '3b82f6',
+        };
+      })
+      .sort((a, b) => a.position - b.position);
+
+    return {
+      sessionKey,
+      data: mergedData,
+      loading: leaderboardState.loading || driversState.loading,
+      error: leaderboardState.error || driversState.error,
+      loaded: leaderboardState.loaded && driversState.loaded,
+    };
+  }, [leaderboardState, driversState, driversMap, sessionKey]);
+
   // Session metadata fetch if not provided
   useEffect(() => {
     if (!sessionKey || fetchedSessionType) return;
@@ -637,7 +665,7 @@ export default function SessionAnalysisView({ sessionKey, sessionType }) {
           setFetchedSessionType(data[0].session_type);
         }
       })
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
       cancelSource.cancel('Session key changed');
@@ -754,11 +782,10 @@ export default function SessionAnalysisView({ sessionKey, sessionType }) {
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`px-5 py-3 text-xs font-bold uppercase tracking-widest transition-colors border-b-2 whitespace-nowrap ${
-              activeTab === tab.id
-                ? 'text-white border-red-600 bg-slate-950'
-                : 'text-slate-500 border-transparent hover:text-slate-300 hover:bg-slate-900'
-            }`}
+            className={`px-5 py-3 text-xs font-bold uppercase tracking-widest transition-colors border-b-2 whitespace-nowrap ${activeTab === tab.id
+              ? 'text-white border-red-600 bg-slate-950'
+              : 'text-slate-500 border-transparent hover:text-slate-300 hover:bg-slate-900'
+              }`}
           >
             {tab.label}
           </button>
@@ -783,6 +810,14 @@ export default function SessionAnalysisView({ sessionKey, sessionType }) {
         )}
         {activeTab === 'stints' && (
           <StintsTab state={stintsState} driversMap={driversMap} />
+        )}
+
+        {activeTab === 'comparison' && (
+          <LapComparisonTab
+            sessionKey={sessionKey}
+            driversState={driversState}
+            driversMap={driversMap}
+          />
         )}
       </div>
     </div>
