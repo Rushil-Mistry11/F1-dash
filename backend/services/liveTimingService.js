@@ -20,15 +20,20 @@ const LIVE_FEED_TYPES = new Set([
   'SessionData'
 ]);
 
+// NOTE: "FINISHED" is intentionally NOT here. In qualifying the feed reports
+// "Finished" at the end of every Q part (Q1, Q2), and the session continues.
+// Only "Finalised" / "Ends" mean the whole session is over.
 const ENDED_SESSION_STATUSES = new Set([
   'ENDS',
-  'FINISHED',
   'FINAL',
   'FINALISED',
   'FINALIZED',
   'COMPLETE',
   'COMPLETED'
 ]);
+
+// If no live packet arrives for this long we fall back to the scheduled window.
+const FEED_STALE_MS = 10 * 60 * 1000;
 
 let staticDriverInfo = {};
 try {
@@ -59,12 +64,14 @@ class LiveTimingService extends EventEmitter {
     this.lastFeedTimestamp = 0;
     this.sessionMarkedEnded = false;
     this.lastKnownLiveState = false;
+    this.lastLiveReason = '';
     this.logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
 
     this.statusCheckInterval = setInterval(() => {
       const currentLive = this.isSessionActuallyLive();
       if (currentLive !== this.lastKnownLiveState) {
         this.lastKnownLiveState = currentLive;
+        console.log(`🔄 Live state -> ${currentLive} (${this.lastLiveReason})`);
         this.emit('f1-live-status', this.getLiveStatusPayload());
       }
     }, 15000);
@@ -82,17 +89,9 @@ class LiveTimingService extends EventEmitter {
     this.sessionMarkedEnded = false;
   }
 
-  hasSessionEndedFlag(payload) {
-    if (!payload || typeof payload !== 'object') return false;
-
-    const directStatus = String(
-      payload.SessionStatus || payload.ArchiveStatus || payload.Status || ''
-    )
-      .trim()
-      .toUpperCase();
-    if (ENDED_SESSION_STATUSES.has(directStatus)) {
-      return true;
-    }
+  /** Latest status string from a payload that has a StatusSeries (or a direct status). */
+  getLatestStatusString(payload) {
+    if (!payload || typeof payload !== 'object') return '';
 
     if (payload.StatusSeries && typeof payload.StatusSeries === 'object') {
       const entries = Object.values(payload.StatusSeries).filter(Boolean);
@@ -100,44 +99,43 @@ class LiveTimingService extends EventEmitter {
         if (!acc) return item;
         return new Date(item.Utc || 0) > new Date(acc.Utc || 0) ? item : acc;
       }, null);
-      const seriesStatus = String(latest?.SessionStatus || latest?.Status || '')
-        .trim()
-        .toUpperCase();
-      if (ENDED_SESSION_STATUSES.has(seriesStatus)) {
-        return true;
-      }
+      const s = latest?.SessionStatus || latest?.Status;
+      if (typeof s === 'string') return s.trim().toUpperCase();
     }
 
-    return false;
+    const direct = payload.SessionStatus || payload.Status;
+    return typeof direct === 'string' ? direct.trim().toUpperCase() : '';
+  }
+
+  hasSessionEndedFlag(payload) {
+    return ENDED_SESSION_STATUSES.has(this.getLatestStatusString(payload));
   }
 
   /**
-   * Determines if the F1 session is genuinely live right now:
-   * 1. Checks if active timing/session feed packets arrived in the last 3 minutes
-   *    (unless the session has been explicitly marked ended).
-   * 2. Normalizes F1 GmtOffset (e.g., "-08:00:00" -> "-08:00") and compares
-   *    current UTC time against StartDate / EndDate (with buffer).
+   * Live if:
+   *  - the session has not been finalised, AND
+   *  - either live packets arrived recently, or we're inside the scheduled window.
    */
   isSessionActuallyLive() {
     if (this.sessionMarkedEnded) {
+      this.lastLiveReason = 'session finalised/ended';
       return false;
     }
 
     const nowMs = Date.now();
 
-    // 1. Primary truth: Active real-time timing/session deltas arriving
-    if (this.lastFeedTimestamp > 0 && (nowMs - this.lastFeedTimestamp) < 3 * 60 * 1000) {
+    if (this.lastFeedTimestamp > 0 && (nowMs - this.lastFeedTimestamp) < FEED_STALE_MS) {
+      this.lastLiveReason = 'recent feed packets';
       return true;
     }
 
-    // 2. Secondary check: Scheduled StartDate / EndDate window from SessionInfo
     const info = this.cachedMeetingInfo;
     if (!info || !info.StartDate || !info.EndDate) {
+      this.lastLiveReason = 'no recent packets and no StartDate/EndDate';
       return false;
     }
 
     const rawOffset = String(info.GmtOffset || 'Z').trim();
-    // Strip trailing seconds from "-08:00:00" -> "-08:00" so JS Date parses reliably
     const cleanOffset = rawOffset.replace(/^([+-]\d{2}:\d{2}):\d{2}$/, '$1');
 
     const parseF1Date = (dateStr) => {
@@ -149,12 +147,17 @@ class LiveTimingService extends EventEmitter {
     const startMs = parseF1Date(info.StartDate);
     const endMs = parseF1Date(info.EndDate);
 
-    if (isNaN(startMs) || isNaN(endMs)) return false;
+    if (isNaN(startMs) || isNaN(endMs)) {
+      this.lastLiveReason = 'could not parse StartDate/EndDate';
+      return false;
+    }
 
     const PRE_BUFFER_MS = 20 * 60 * 1000;
     const POST_BUFFER_MS = 45 * 60 * 1000;
 
-    return nowMs >= (startMs - PRE_BUFFER_MS) && nowMs <= (endMs + POST_BUFFER_MS);
+    const inWindow = nowMs >= (startMs - PRE_BUFFER_MS) && nowMs <= (endMs + POST_BUFFER_MS);
+    this.lastLiveReason = inWindow ? 'inside scheduled window' : 'outside scheduled window';
+    return inWindow;
   }
 
   getLiveStatusPayload() {
@@ -208,9 +211,6 @@ class LiveTimingService extends EventEmitter {
         this.resetCaches();
       }
       mergeDeep(this.cachedMeetingInfo, dataPayload);
-      if (this.hasSessionEndedFlag(this.cachedMeetingInfo) || this.hasSessionEndedFlag(dataPayload)) {
-        this.sessionMarkedEnded = true;
-      }
       if (broadcast) {
         this.emit('f1-sessioninfo', this.cachedMeetingInfo);
         const statusPayload = this.getLiveStatusPayload();
@@ -273,9 +273,11 @@ class LiveTimingService extends EventEmitter {
 
     if (dataType === 'SessionData') {
       mergeDeep(this.cachedSessionInfo, dataPayload);
-      if (this.hasSessionEndedFlag(dataPayload)) {
-        this.sessionMarkedEnded = true;
-      }
+
+      // Non-latching: recomputed from the LATEST status in the merged series,
+      // so a new "Started" clears an earlier "Finished"/"Ends".
+      this.sessionMarkedEnded = this.hasSessionEndedFlag(this.cachedSessionInfo);
+
       if (broadcast) {
         if (this.isSessionActuallyLive()) {
           this.emit('f1-session', this.cachedSessionInfo);
@@ -328,11 +330,12 @@ class LiveTimingService extends EventEmitter {
       const nowLive = this.isSessionActuallyLive();
       this.lastKnownLiveState = nowLive;
 
-      // If this packet just transitioned the session to live, flush full cached snapshot
       if (!wasLive && nowLive) {
+        console.log(`🟢 Went live (${this.lastLiveReason})`);
         this.emit('f1-live-status', this.getLiveStatusPayload());
         this.broadcastFullCache();
       } else if (wasLive && !nowLive) {
+        console.log(`🔴 Went not-live (${this.lastLiveReason})`);
         this.emit('f1-live-status', this.getLiveStatusPayload());
       }
     });
@@ -368,11 +371,15 @@ class LiveTimingService extends EventEmitter {
         this.lastKnownLiveState = liveStatus.isLive;
         this.emit('f1-live-status', liveStatus);
 
+        console.log(
+          `ℹ️ Snapshot: live=${liveStatus.isLive} (${this.lastLiveReason}) | ` +
+          `${liveStatus.meetingName} - ${liveStatus.sessionName} | ` +
+          `start=${liveStatus.startDate} end=${liveStatus.endDate} | ` +
+          `latestStatus=${this.getLatestStatusString(this.cachedSessionInfo) || 'n/a'}`
+        );
+
         if (liveStatus.isLive) {
-          console.log(`🟢 Session LIVE: ${liveStatus.meetingName} - ${liveStatus.sessionName}`);
           this.broadcastFullCache();
-        } else {
-          console.log('ℹ️ SignalR snapshot is from a past session. Suppressing stale data broadcast.');
         }
       }
     } catch (err) {

@@ -8,7 +8,8 @@ import { liveTimingService } from './services/liveTimingService.js';
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
+const FRONTEND_URL = process.env.FRONTEND_URL || '*';
+app.use(cors({ origin: FRONTEND_URL }));
 app.use(express.json());
 app.use('/api', apiRouter);
 

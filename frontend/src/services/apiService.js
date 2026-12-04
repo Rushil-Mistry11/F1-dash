@@ -1,5 +1,7 @@
-const BACKEND_BASE = 'http://localhost:5000/api';
 const OPENF1_BASE = 'https://api.openf1.org/v1';
+
+import { API_URL } from '../config';
+const BACKEND_BASE = `${API_URL}/api`;
 
 /**
  * Wrapper for fetch that handles 429 Rate Limiting

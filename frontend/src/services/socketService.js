@@ -1,6 +1,7 @@
 import { io } from 'socket.io-client';
+import { API_URL } from '../config';
 
-const SOCKET_SERVER_URL = 'http://localhost:5000';
+const SOCKET_SERVER_URL = API_URL;
 
 class SocketService {
   constructor() {

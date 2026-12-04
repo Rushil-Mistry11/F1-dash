@@ -8,8 +8,9 @@ import RaceDetailModal from './components/RaceDetailModal';
 import F1WeekendDashboard from './components/F1WeekendDashboard';
 import RostersView from './components/RostersView';
 import KnowAboutF1 from './components/KnowAboutF1';
+import { API_URL } from './config';
 
-const socket = io('http://localhost:5000');
+const socket = io(API_URL);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
@@ -49,7 +50,7 @@ export default function App() {
   useEffect(() => {
     const checkLiveStatus = async () => {
       try {
-        const res = await fetch('http://localhost:5000/api/current-live-session');
+        const res = await fetch(`${API_URL}/api/current-live-session`);
         const data = await res.json();
         if (data.isLive) {
           setLiveSession({

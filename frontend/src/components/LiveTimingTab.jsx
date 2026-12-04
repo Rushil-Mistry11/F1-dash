@@ -13,8 +13,9 @@ import haasLogo from '../assets/haas.png';
 import alpineLogo from '../assets/alpine.png';
 import visarbLogo from '../assets/visarb.png';
 import cadillacLogo from '../assets/cadillac1.png';
+import { API_URL } from '../config';
 
-const socket = io('http://localhost:5000');
+const socket = io(API_URL);
 
 const SEGMENT_COLOR_MAP = {
   2048: 'bg-amber-400',
@@ -109,9 +110,31 @@ const parseLapTime = (timeStr) => {
 const extractFieldValue = (field) => {
   if (field == null) return null;
   if (typeof field === 'string') return field;
+  if (typeof field === 'number') return String(field);
   if (typeof field === 'object' && 'Value' in field) return field.Value || null;
   return null;
 };
+
+/**
+ * Qualifying/practice sends gaps nested in line.Stats, keyed per Q part ("0","1","2").
+ * Reads the latest part that has a value. Tries several key casings.
+ */
+const getNestedStat = (line, keys) => {
+  const stats = line?.Stats;
+  if (!stats || typeof stats !== 'object') return null;
+  const partKeys = Object.keys(stats).sort((a, b) => Number(a) - Number(b));
+  for (let i = partKeys.length - 1; i >= 0; i--) {
+    const part = stats[partKeys[i]];
+    if (!part || typeof part !== 'object') continue;
+    for (const k of keys) {
+      const v = extractFieldValue(part[k]);
+      if (v) return v;
+    }
+  }
+  return null;
+};
+
+const formatGap = (diff) => (isFinite(diff) && diff > 0 ? `+${diff.toFixed(3)}` : '--');
 
 const getRawSector = (line, sectorNum) => {
   if (!line || !line.Sectors) return null;
@@ -434,7 +457,15 @@ export default function LiveTimingTab({ apiLiveSession }) {
     );
   }
 
-  const sortedLeaderboard = Object.keys(masterGridState)
+  const sessionTypeText = String(meetingInfo?.Type || apiLiveSession?.type || '').toLowerCase();
+  const sessionNameText = String(meetingInfo?.Name || '').toLowerCase();
+  const isRace =
+    sessionTypeText === 'race' ||
+    (sessionNameText.includes('race') && !sessionNameText.includes('sprint'));
+  const isSprintRace = sessionNameText.includes('sprint') && !sessionNameText.includes('qualifying') && !sessionNameText.includes('shootout');
+  const usesRaceGaps = isRace || isSprintRace;
+
+  const baseLeaderboard = Object.keys(masterGridState)
     .map((driverNum) => {
       const strNum = String(driverNum);
       const rawLine = masterGridState[driverNum];
@@ -461,16 +492,21 @@ export default function LiveTimingTab({ apiLiveSession }) {
 
       const inPit = rawLine.InPit || rawLine.Pit;
 
-      const gapAhead =
+      // Race: IntervalToPositionAhead / GapToLeader at top level of the line.
+      // Quali/practice: TimeDiffToPositionAhead / TimeDiffToFastest, top level or nested in Stats[part].
+      const gapAheadFeed =
         extractFieldValue(rawLine.IntervalToPositionAhead) ||
         extractFieldValue(rawLine.TimeDiffToPositionAhead) ||
-        extractFieldValue(rawLine.GapToLeader) ||
-        '--';
+        extractFieldValue(rawLine.TimeDifftoPositionAhead) ||
+        getNestedStat(rawLine, ['TimeDiffToPositionAhead', 'TimeDifftoPositionAhead', 'IntervalToPositionAhead']) ||
+        null;
 
-      const gapLeader =
+      const gapLeaderFeed =
         extractFieldValue(rawLine.GapToLeader) ||
         extractFieldValue(rawLine.TimeDiffToFastest) ||
-        '--';
+        extractFieldValue(rawLine.TimeDifftoFastest) ||
+        getNestedStat(rawLine, ['TimeDiffToFastest', 'TimeDifftoFastest', 'GapToLeader']) ||
+        null;
 
       const lastLap = rawLine.LastLapTime?.Value || (typeof rawLine.LastLapTime === 'string' ? rawLine.LastLapTime : '--:--');
 
@@ -496,8 +532,8 @@ export default function LiveTimingTab({ apiLiveSession }) {
         teamColor: info.color,
         position,
         inPit: !!inPit,
-        gapAhead,
-        gapLeader,
+        gapAheadFeed,
+        gapLeaderFeed,
         tyreCompound: tyre.compound,
         tyreLaps: tyre.laps,
         bestLap,
@@ -519,6 +555,26 @@ export default function LiveTimingTab({ apiLiveSession }) {
     })
     .sort((a, b) => a.position - b.position);
 
+  // Final gaps: feed value first. In non-race sessions only, fall back to a
+  // best-lap difference (race gaps can't be derived from best laps).
+  const sortedLeaderboard = baseLeaderboard.map((row, i, arr) => {
+    let gapAhead = row.gapAheadFeed;
+    let gapLeader = row.gapLeaderFeed;
+
+    if (!usesRaceGaps && i > 0) {
+      const leaderBest = arr[0]?.bestLapVal;
+      const aheadBest = arr[i - 1]?.bestLapVal;
+      if (!gapAhead) gapAhead = formatGap(row.bestLapVal - aheadBest);
+      if (!gapLeader) gapLeader = formatGap(row.bestLapVal - leaderBest);
+    }
+
+    return {
+      ...row,
+      gapAhead: i === 0 ? (gapAhead || '—') : (gapAhead || '--'),
+      gapLeader: i === 0 ? '—' : (gapLeader || '--')
+    };
+  });
+
   const meetingName = meetingInfo?.Meeting?.OfficialName || meetingInfo?.Meeting?.Name || apiLiveSession?.name;
   const sessionName = meetingInfo?.Name || meetingInfo?.Type || apiLiveSession?.type;
   const headerTitle = meetingName
@@ -529,7 +585,6 @@ export default function LiveTimingTab({ apiLiveSession }) {
   const latestStatus = getLatestTrackStatus(trackStatusSeries);
   const statusDisplay = TRACK_STATUS_DISPLAY[latestStatus?.TrackStatus] || { label: 'LIVE FEED', color: 'bg-emerald-600 text-white' };
 
-  const isRace = String(meetingInfo?.Type).toLowerCase() === 'race';
   const windCompass = getWindCompass(weather?.WindDirection);
 
   return (
@@ -617,7 +672,7 @@ export default function LiveTimingTab({ apiLiveSession }) {
                     </td>
 
                     <td className="px-2 text-right text-slate-300 font-semibold">
-                      {idx === 0 ? 'Interval' : row.gapAhead}
+                      {row.gapAhead}
                     </td>
 
                     <td className="px-2 text-center">
