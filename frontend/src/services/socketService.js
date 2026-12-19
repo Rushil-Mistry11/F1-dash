@@ -1,18 +1,23 @@
 import { io } from 'socket.io-client';
-import { API_URL } from '../config';
 
-const SOCKET_SERVER_URL = API_URL;
+const SOCKET_SERVER_URL =
+  import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
 
 class SocketService {
   constructor() {
     this.socket = null;
   }
 
+  // One shared connection is used by App and LiveTimingTab.
   connect() {
     if (this.socket) return this.socket;
 
     this.socket = io(SOCKET_SERVER_URL, {
       transports: ['websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000
     });
 
     this.socket.on('connect', () => {
@@ -26,42 +31,31 @@ class SocketService {
     return this.socket;
   }
 
+  joinLiveView() {
+    const socket = this.connect();
+    const join = () => {
+      socket.emit('join-live-viewers');
+    };
+
+    if (socket.connected) join();
+    socket.on('connect', join);
+
+    return () => {
+      socket.off('connect', join);
+      if (socket.connected) socket.emit('leave-live-viewers');
+    };
+  }
+
+  // Retained for compatibility with existing components.
   joinSession(roundId, type) {
     const socket = this.connect();
     socket.emit('joinSession', { roundId, type });
   }
 
   leaveSession() {
-    if (this.socket) {
+    if (this.socket?.connected) {
       this.socket.emit('leaveSession');
     }
-  }
-
-  onTimingUpdate(callback) {
-    const socket = this.connect();
-    socket.on('timingUpdate', callback);
-
-    return () => {
-      socket.off('timingUpdate', callback);
-    };
-  }
-
-  onF1Telemetry(callback) {
-    const socket = this.connect();
-    socket.on('f1-telemetry', callback);
-
-    return () => {
-      socket.off('f1-telemetry', callback);
-    };
-  }
-
-  onF1Drivers(callback) {
-    const socket = this.connect();
-    socket.on('f1-drivers', callback);
-
-    return () => {
-      socket.off('f1-drivers', callback);
-    };
   }
 
   disconnect() {

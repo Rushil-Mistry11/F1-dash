@@ -8,23 +8,24 @@ import { liveTimingService } from './services/liveTimingService.js';
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-const FRONTEND_URL = process.env.FRONTEND_URL || '*';
-app.use(cors({ origin: FRONTEND_URL }));
+app.use(cors());
 app.use(express.json());
 app.use('/api', apiRouter);
 
 const server = createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: '*',
+    origin: process.env.CLIENT_ORIGIN || '*',
     methods: ['GET', 'POST']
-  }
+  },
+  // Compress larger JSON messages where supported by the client.
+  perMessageDeflate: { threshold: 1024 }
 });
 
 // Initialize Live Timing Service
 liveTimingService.start().catch(err => console.error('LiveTimingService start error:', err));
 
-// Bridge all SignalR events to Socket.io
+// Live data is sent only to browsers that have opened the Live Timing tab.
 const LIVE_TOPICS = [
   'f1-telemetry',
   'f1-drivers',
@@ -33,14 +34,18 @@ const LIVE_TOPICS = [
   'f1-session',
   'f1-sessioninfo',
   'f1-weather',
-  'f1-lapcount',
-  'f1-live-status'
+  'f1-lapcount'
 ];
 
 LIVE_TOPICS.forEach((topic) => {
   liveTimingService.on(topic, (data) => {
-    io.emit(topic, data);
+    io.to('live-viewers').emit(topic, data);
   });
+});
+
+// The small navbar live indicator is allowed for all connected clients.
+liveTimingService.on('f1-live-status', (data) => {
+  io.emit('f1-live-status', data);
 });
 
 // Periodically verify session window every 30s (e.g., when a session starts or ends)
@@ -49,11 +54,12 @@ setInterval(() => {
 }, 30000);
 
 // Helper to hydrate a newly connected client ONLY if a session is genuinely live
-function hydrateSocket(socket) {
+function hydrateSocket(socket, includeLiveData = false) {
   const status = liveTimingService.getLiveStatusPayload();
   socket.emit('f1-live-status', status);
 
-  if (!status.isLive) {
+  // Do not send cached live-feed payloads to clients outside the Live Timing tab.
+  if (!includeLiveData || !status.isLive) {
     return;
   }
 
@@ -88,16 +94,26 @@ io.on('connection', (socket) => {
   hydrateSocket(socket);
 
   socket.on('request-live-snapshot', () => {
-    hydrateSocket(socket);
+    hydrateSocket(socket, socket.rooms.has('live-viewers'));
   });
 
-  socket.on('joinSession', ({ roundId, type }) => {
-    const room = `room:${roundId}_${type}`;
-    socket.join(room);
+  socket.on('join-live-viewers', () => {
+    socket.join('live-viewers');
+    hydrateSocket(socket, true);
+  });
+
+  socket.on('leave-live-viewers', () => {
+    socket.leave('live-viewers');
+  });
+
+  // Keep the older event names working if another component still uses them.
+  socket.on('joinSession', () => {
+    socket.join('live-viewers');
+    hydrateSocket(socket, true);
   });
 
   socket.on('leaveSession', () => {
-    console.log('Client leaving session:', socket.id);
+    socket.leave('live-viewers');
   });
 
   socket.on('disconnect', () => {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { io } from 'socket.io-client';
+import { socketService } from '../services/socketService';
 import staticDrivers from '../data/drivers.json';
 
 import audiLogo from '../assets/audi1.jpg';
@@ -13,9 +13,6 @@ import haasLogo from '../assets/haas.png';
 import alpineLogo from '../assets/alpine.png';
 import visarbLogo from '../assets/visarb.png';
 import cadillacLogo from '../assets/cadillac1.png';
-import { API_URL } from '../config';
-
-const socket = io(API_URL);
 
 const SEGMENT_COLOR_MAP = {
   2048: 'bg-amber-400',
@@ -235,6 +232,8 @@ export default function LiveTimingTab({ apiLiveSession }) {
   const [trackStatusSeries, setTrackStatusSeries] = useState({});
 
   useEffect(() => {
+    const socket = socketService.connect();
+
     const handleLiveStatus = (statusPayload) => {
       const live = !!statusPayload?.isLive;
       setIsStreamLive(live);
@@ -410,11 +409,6 @@ export default function LiveTimingTab({ apiLiveSession }) {
       });
     };
 
-    const handleConnect = () => {
-      socket.emit('request-live-snapshot');
-    };
-
-    socket.on('connect', handleConnect);
     socket.on('f1-live-status', handleLiveStatus);
     socket.on('f1-drivers', handleDrivers);
     socket.on('f1-stats', handleStats);
@@ -425,10 +419,10 @@ export default function LiveTimingTab({ apiLiveSession }) {
     socket.on('f1-tyres', handleTyres);
     socket.on('f1-telemetry', handleTelemetry);
 
-    socket.emit('request-live-snapshot');
+    // Join only after listeners are installed so the initial snapshot is not missed.
+    const leaveLiveView = socketService.joinLiveView();
 
     return () => {
-      socket.off('connect', handleConnect);
       socket.off('f1-live-status', handleLiveStatus);
       socket.off('f1-drivers', handleDrivers);
       socket.off('f1-stats', handleStats);
@@ -438,6 +432,7 @@ export default function LiveTimingTab({ apiLiveSession }) {
       socket.off('f1-session', handleSession);
       socket.off('f1-tyres', handleTyres);
       socket.off('f1-telemetry', handleTelemetry);
+      leaveLiveView();
     };
   }, []);
 

@@ -67,6 +67,12 @@ class LiveTimingService extends EventEmitter {
     this.lastLiveReason = '';
     this.logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
 
+    // Coalesce bursts while keeping timing data responsive. The latest cached
+    // state is emitted at most once per topic interval.
+    this.pendingBroadcasts = new Map();
+    this.broadcastTimers = new Map();
+    this.lastBroadcastAt = new Map();
+
     this.statusCheckInterval = setInterval(() => {
       const currentLive = this.isSessionActuallyLive();
       if (currentLive !== this.lastKnownLiveState) {
@@ -75,6 +81,34 @@ class LiveTimingService extends EventEmitter {
         this.emit('f1-live-status', this.getLiveStatusPayload());
       }
     }, 15000);
+  }
+
+
+  emitThrottled(topic, payload, intervalMs) {
+    this.pendingBroadcasts.set(topic, payload);
+
+    if (this.broadcastTimers.has(topic)) return;
+
+    const now = Date.now();
+    const lastSent = this.lastBroadcastAt.get(topic) || 0;
+    const waitMs = Math.max(0, intervalMs - (now - lastSent));
+
+    const flush = () => {
+      this.broadcastTimers.delete(topic);
+      const latestPayload = this.pendingBroadcasts.get(topic);
+      this.pendingBroadcasts.delete(topic);
+      if (latestPayload !== undefined) {
+        this.lastBroadcastAt.set(topic, Date.now());
+        this.emit(topic, latestPayload);
+      }
+    };
+
+    if (waitMs === 0) {
+      flush();
+    } else {
+      const timer = setTimeout(flush, waitMs);
+      this.broadcastTimers.set(topic, timer);
+    }
   }
 
   resetCaches() {
@@ -212,7 +246,7 @@ class LiveTimingService extends EventEmitter {
       }
       mergeDeep(this.cachedMeetingInfo, dataPayload);
       if (broadcast) {
-        this.emit('f1-sessioninfo', this.cachedMeetingInfo);
+        this.emitThrottled('f1-sessioninfo', this.cachedMeetingInfo, 2000);
         const statusPayload = this.getLiveStatusPayload();
         this.lastKnownLiveState = statusPayload.isLive;
         this.emit('f1-live-status', statusPayload);
@@ -226,7 +260,7 @@ class LiveTimingService extends EventEmitter {
         mergeDeep(this.cachedTelemetryData[strNum], dataPayload.Lines[driverNum]);
       });
       if (broadcast && this.isSessionActuallyLive()) {
-        this.emit('f1-telemetry', this.cachedTelemetryData);
+        this.emitThrottled('f1-telemetry', this.cachedTelemetryData, 200);
       }
     }
 
@@ -237,7 +271,7 @@ class LiveTimingService extends EventEmitter {
         mergeDeep(this.cachedStatsData[strNum], dataPayload.Lines[driverNum]);
       });
       if (broadcast && this.isSessionActuallyLive()) {
-        this.emit('f1-stats', this.cachedStatsData);
+        this.emitThrottled('f1-stats', this.cachedStatsData, 200);
       }
     }
 
@@ -246,7 +280,7 @@ class LiveTimingService extends EventEmitter {
         this.mergeTyreEntry(String(driverNum), dataPayload.Lines[driverNum]);
       });
       if (broadcast && this.isSessionActuallyLive()) {
-        this.emit('f1-tyres', this.cachedTyreData);
+        this.emitThrottled('f1-tyres', this.cachedTyreData, 1000);
       }
     }
 
@@ -255,7 +289,7 @@ class LiveTimingService extends EventEmitter {
         this.mergeTyreEntry(String(driverNum), { Stints: dataPayload.Stints[driverNum] });
       });
       if (broadcast && this.isSessionActuallyLive()) {
-        this.emit('f1-tyres', this.cachedTyreData);
+        this.emitThrottled('f1-tyres', this.cachedTyreData, 1000);
       }
     }
 
@@ -266,7 +300,7 @@ class LiveTimingService extends EventEmitter {
           this.mergeDriverEntry(String(num), incoming[num]);
         });
         if (broadcast && this.isSessionActuallyLive()) {
-          this.emit('f1-drivers', this.cachedDriverList);
+          this.emitThrottled('f1-drivers', this.cachedDriverList, 1000);
         }
       }
     }
@@ -280,7 +314,7 @@ class LiveTimingService extends EventEmitter {
 
       if (broadcast) {
         if (this.isSessionActuallyLive()) {
-          this.emit('f1-session', this.cachedSessionInfo);
+          this.emitThrottled('f1-session', this.cachedSessionInfo, 1000);
         }
         const statusPayload = this.getLiveStatusPayload();
         if (statusPayload.isLive !== this.lastKnownLiveState) {
@@ -293,14 +327,14 @@ class LiveTimingService extends EventEmitter {
     if (dataType === 'WeatherData') {
       this.cachedWeather = { ...this.cachedWeather, ...dataPayload };
       if (broadcast && this.isSessionActuallyLive()) {
-        this.emit('f1-weather', this.cachedWeather);
+        this.emitThrottled('f1-weather', this.cachedWeather, 5000);
       }
     }
 
     if (dataType === 'LapCount') {
       this.cachedLapCount = { ...this.cachedLapCount, ...dataPayload };
       if (broadcast && this.isSessionActuallyLive()) {
-        this.emit('f1-lapcount', this.cachedLapCount);
+        this.emitThrottled('f1-lapcount', this.cachedLapCount, 1000);
       }
     }
   }

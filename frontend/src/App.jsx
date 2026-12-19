@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { io } from 'socket.io-client';
 import { socketService } from './services/socketService';
 import LiveTimingTab from './components/LiveTimingTab';
 import StandingsView from './components/StandingsView';
@@ -8,9 +7,6 @@ import RaceDetailModal from './components/RaceDetailModal';
 import F1WeekendDashboard from './components/F1WeekendDashboard';
 import RostersView from './components/RostersView';
 import KnowAboutF1 from './components/KnowAboutF1';
-import { API_URL } from './config';
-
-const socket = io(API_URL);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
@@ -29,6 +25,8 @@ export default function App() {
 
   // Real-time socket listener for the navbar Live dot
   useEffect(() => {
+    const socket = socketService.connect();
+
     const handleLiveStatus = (statusPayload) => {
       setIsStreamLive(Boolean(statusPayload?.isLive));
     };
@@ -50,7 +48,7 @@ export default function App() {
   useEffect(() => {
     const checkLiveStatus = async () => {
       try {
-        const res = await fetch(`${API_URL}/api/current-live-session`);
+        const res = await fetch('http://localhost:5000/api/current-live-session');
         const data = await res.json();
         if (data.isLive) {
           setLiveSession({
@@ -70,15 +68,6 @@ export default function App() {
     const interval = setInterval(checkLiveStatus, 300000);
     return () => clearInterval(interval);
   }, []);
-
-  useEffect(() => {
-    if (activeTab === 'live' && liveSession) {
-      socketService.joinSession(liveSession.round, liveSession.type);
-    } else if (activeTab !== 'live') {
-      socketService.leaveSession();
-    }
-    return () => socketService.leaveSession();
-  }, [activeTab, liveSession]);
 
   const isAnyLive = isStreamLive || Boolean(liveSession);
 
