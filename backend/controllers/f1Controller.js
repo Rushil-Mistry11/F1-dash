@@ -9,42 +9,94 @@ const COMMON_HEADERS = {
 };
 
 // Tab 1: Fetch Standings using Jolpi Ergast Mirror API
+// Tab 1: Fetch standings for the selected season using Jolpica API.
 export const getStandings = async (req, res) => {
   try {
+    const year = Number(req.query.year || 2026);
+    const currentYear = new Date().getFullYear();
+
+    // Validate requested season.
+    if (
+      !Number.isInteger(year) ||
+      year < 1950 ||
+      year > currentYear
+    ) {
+      return res.status(400).json({
+        error: 'Invalid season year.'
+      });
+    }
+
+    // Change only the season portion of the existing URL.
+    const seasonBase = JOLPI_BASE.replace(
+      '/2026',
+      `/${year}`
+    );
+
     const [driversRes, constructorsRes] = await Promise.all([
-      fetch(`${JOLPI_BASE}/driverstandings.json`, { headers: COMMON_HEADERS }),
-      fetch(`${JOLPI_BASE}/constructorstandings.json`, { headers: COMMON_HEADERS })
+      fetch(
+        `${seasonBase}/driverstandings.json`,
+        { headers: COMMON_HEADERS }
+      ),
+
+      fetch(
+        `${seasonBase}/constructorstandings.json`,
+        { headers: COMMON_HEADERS }
+      )
     ]);
 
     if (!driversRes.ok || !constructorsRes.ok) {
-      throw new Error(`Failed to retrieve standings. Drivers: ${driversRes.status}, Constructors: ${constructorsRes.status}`);
+      throw new Error(
+        `Failed to retrieve ${year} standings. ` +
+        `Drivers: ${driversRes.status}, ` +
+        `Constructors: ${constructorsRes.status}`
+      );
     }
 
     const driversData = await driversRes.json();
     const constructorsData = await constructorsRes.json();
 
-    const driverStandings = driversData.MRData.StandingsTable.StandingsLists[0]?.DriverStandings.map(entry => ({
+    const driverEntries =
+      driversData?.MRData?.StandingsTable?.StandingsLists?.[0]
+        ?.DriverStandings || [];
+
+    const constructorEntries =
+      constructorsData?.MRData?.StandingsTable?.StandingsLists?.[0]
+        ?.ConstructorStandings || [];
+
+    const driverStandings = driverEntries.map(entry => ({
       position: entry.position,
       points: entry.points,
       wins: entry.wins,
-      driverName: `${entry.Driver.givenName} ${entry.Driver.familyName}`,
+
+      driverName:
+        `${entry.Driver.givenName} ${entry.Driver.familyName}`,
+
       code: entry.Driver.code,
       driverNumber: entry.Driver.permanentNumber,
-      teamName: entry.Constructors[0]?.name || 'Independent'
-    })) || [];
 
-    const constructorStandings = constructorsData.MRData.StandingsTable.StandingsLists[0]?.ConstructorStandings.map(entry => ({
+      teamName: entry.Constructors?.[0]?.name || 'Independent'
+    }));
+
+    const constructorStandings = constructorEntries.map(entry => ({
       position: entry.position,
       points: entry.points,
       wins: entry.wins,
       teamName: entry.Constructor.name,
       nationality: entry.Constructor.nationality
-    })) || [];
+    }));
 
-    res.json({ drivers: driverStandings, constructors: constructorStandings });
+    res.json({
+      year,
+      drivers: driverStandings,
+      constructors: constructorStandings
+    });
+
   } catch (error) {
     console.error('Error in getStandings:', error);
-    res.status(500).json({ error: error.message });
+
+    res.status(500).json({
+      error: error.message
+    });
   }
 };
 

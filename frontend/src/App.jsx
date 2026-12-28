@@ -1,3 +1,4 @@
+
 import React, { useState, useEffect } from 'react';
 import { socketService } from './services/socketService';
 import LiveTimingTab from './components/LiveTimingTab';
@@ -10,6 +11,8 @@ import KnowAboutF1 from './components/KnowAboutF1';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('standings');
+  const [seasonYear, setSeasonYear] = useState(2026);
+
   const [activeRace, setActiveRace] = useState(null);
   const [liveSession, setLiveSession] = useState(null);
   const [isStreamLive, setIsStreamLive] = useState(false);
@@ -17,13 +20,19 @@ export default function App() {
   const [activeMeetingKey, setActiveMeetingKey] = useState(null);
   const [activeSessionKey, setActiveSessionKey] = useState(null);
 
+  const handleSeasonChange = (year) => {
+    setSeasonYear(Number(year));
+    setActiveMeetingKey(null);
+    setActiveSessionKey(null);
+  };
+
   const navigateToSession = (meetingKey, sessionKey) => {
     setActiveMeetingKey(meetingKey);
     setActiveSessionKey(sessionKey);
     setActiveTab('weekend');
   };
 
-  // Real-time socket listener for the navbar Live dot
+  // Socket listener
   useEffect(() => {
     const socket = socketService.connect();
 
@@ -45,11 +54,16 @@ export default function App() {
     };
   }, []);
 
+  // Existing live-session polling
   useEffect(() => {
     const checkLiveStatus = async () => {
       try {
-        const res = await fetch('http://localhost:5000/api/current-live-session');
+        const res = await fetch(
+          'http://localhost:5000/api/current-live-session'
+        );
+
         const data = await res.json();
+
         if (data.isLive) {
           setLiveSession({
             round: data.round,
@@ -65,94 +79,158 @@ export default function App() {
     };
 
     checkLiveStatus();
+
     const interval = setInterval(checkLiveStatus, 300000);
+
     return () => clearInterval(interval);
   }, []);
 
   const isAnyLive = isStreamLive || Boolean(liveSession);
 
+  const navItems = [
+    { id: 'standings', label: '📊 Standings' },
+    { id: 'calendar', label: '🗓️ Calendar' },
+    { id: 'weekend', label: '🏁 Weekend' },
+    { id: 'rosters', label: '👥 Rosters' },
+    { id: 'guide', label: '📘 Know About F1' }
+  ];
+
   return (
-    <div className="bg-slate-950 text-slate-100 min-h-screen p-6 font-sans">
-      <header className="max-w-6xl mx-auto border-b border-slate-900 pb-4 mb-6 flex flex-col lg:flex-row justify-between items-center gap-4">
-        <div>
-          <h1 className="text-xl font-black text-red-500 tracking-wider">🏎️ F1 2026 HUB</h1>
-          <p className="text-xs text-slate-400 mt-0.5">Professional Analytics & Season Standings</p>
-        </div>
-        <div className="bg-slate-900 p-1 rounded-xl border border-slate-800 flex gap-1 overflow-x-auto max-w-full">
-          <button
-            onClick={() => setActiveTab('standings')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'standings' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
-          >
-            📊 Standings
-          </button>
-          <button
-            onClick={() => setActiveTab('calendar')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'calendar' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
-          >
-            🗓️ Calendar
-          </button>
-          <button
-            onClick={() => setActiveTab('weekend')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'weekend' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
-          >
-            🏁 Weekend
-          </button>
-          <button
-            onClick={() => setActiveTab('rosters')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'rosters' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
-          >
-            👥 Rosters
-          </button>
-          <button
-            onClick={() => setActiveTab('guide')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold uppercase transition-all whitespace-nowrap ${activeTab === 'guide' ? 'bg-red-600 text-white' : 'text-slate-400 hover:text-white'}`}
-          >
-            📘 Know About F1
-          </button>
-          <button
-            onClick={() => setActiveTab('live')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold uppercase transition-all relative flex items-center gap-2 whitespace-nowrap ${
-              activeTab === 'live'
-                ? 'bg-red-600 text-white'
-                : 'text-slate-400 hover:text-white'
-            } ${isAnyLive ? 'border border-emerald-500/50' : ''}`}
-          >
-            <span className={`w-2 h-2 rounded-full ${isAnyLive ? 'bg-emerald-400 animate-ping' : 'bg-slate-600'}`}></span>
-            <span>Live</span>
-          </button>
-        </div>
-      </header>
+    <div className="w-full min-h-screen min-w-0 bg-slate-950 text-slate-100 font-sans overflow-x-clip">
 
-      <main className="max-w-6xl mx-auto">
-        {activeTab === 'standings' && <StandingsView />}
-        {activeTab === 'calendar' && (
-          <CalendarView
-            onRaceClick={(race) => setActiveRace(race)}
-            navigateToSession={navigateToSession}
+      {/* Main page wrapper */}
+      <div className="w-full max-w-[1600px] mx-auto px-3 sm:px-5 lg:px-8">
+
+        {/* Header */}
+        <header className="w-full min-w-0 border-b border-slate-900 py-4 mb-6">
+
+          {/* Top header row */}
+          <div className="flex flex-row items-center justify-between gap-3 mb-4">
+
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-black text-red-500 tracking-wider">
+                🏎️ F1 HUB
+              </h1>
+
+              <p className="text-[10px] sm:text-xs text-slate-400 mt-1">
+                Professional Analytics & Season Standings
+              </p>
+            </div>
+
+            {/* Season selector */}
+            <div className="shrink-0 flex items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl px-2.5 sm:px-3 py-2">
+
+              <span className="text-[10px] sm:text-xs text-slate-400 font-bold uppercase">
+                Season
+              </span>
+
+              <select
+                value={seasonYear}
+                onChange={(e) => handleSeasonChange(e.target.value)}
+                className="bg-transparent text-xs sm:text-sm font-bold text-white outline-none cursor-pointer"
+              >
+                <option value={2026} className="bg-slate-900">2026</option>
+                <option value={2025} className="bg-slate-900">2025</option>
+                <option value={2024} className="bg-slate-900">2024</option>
+              </select>
+
+            </div>
+          </div>
+
+          {/* Responsive navigation */}
+          <nav className="w-full min-w-0">
+
+            <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 overflow-x-auto whitespace-nowrap">
+
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`shrink-0 px-3 py-2.5 rounded-lg text-[10px] sm:text-xs font-bold uppercase transition-all ${
+                    activeTab === item.id
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+
+              {/* Live tab */}
+              <button
+                onClick={() => setActiveTab('live')}
+                className={`shrink-0 px-3 py-2.5 rounded-lg text-[10px] sm:text-xs font-bold uppercase transition-all flex items-center gap-2 ${
+                  activeTab === 'live'
+                    ? 'bg-red-600 text-white'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                } ${isAnyLive ? 'border border-emerald-500/50' : ''}`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isAnyLive
+                      ? 'bg-emerald-400 animate-pulse'
+                      : 'bg-slate-600'
+                  }`}
+                />
+                Live
+              </button>
+
+            </div>
+          </nav>
+
+        </header>
+
+        {/* Main content */}
+        <main className="w-full min-w-0 pb-8">
+
+          {activeTab === 'standings' && (
+            <StandingsView year={seasonYear} />
+          )}
+
+          {activeTab === 'calendar' && (
+            <CalendarView
+              year={seasonYear}
+              onRaceClick={(race) => setActiveRace(race)}
+              navigateToSession={navigateToSession}
+            />
+          )}
+
+          {activeTab === 'weekend' && (
+            <F1WeekendDashboard
+              year={seasonYear}
+              activeMeetingKey={activeMeetingKey}
+              setActiveMeetingKey={setActiveMeetingKey}
+              activeSessionKey={activeSessionKey}
+              setActiveSessionKey={setActiveSessionKey}
+            />
+          )}
+
+          {activeTab === 'rosters' && <RostersView />}
+
+          {activeTab === 'guide' && (
+            <KnowAboutF1 onNavigateTab={setActiveTab} />
+          )}
+
+          {activeTab === 'live' && (
+            <LiveTimingTab apiLiveSession={liveSession} />
+          )}
+
+        </main>
+
+        {/* Race modal */}
+        {activeRace && (
+          <RaceDetailModal
+            race={activeRace}
+            onClose={() => setActiveRace(null)}
+            onSessionSelect={(session, round) => {
+              console.log(
+                `Analyzing ${session.name} for round ${round}`
+              );
+            }}
           />
         )}
-        {activeTab === 'weekend' && (
-          <F1WeekendDashboard
-            activeMeetingKey={activeMeetingKey}
-            setActiveMeetingKey={setActiveMeetingKey}
-            activeSessionKey={activeSessionKey}
-            setActiveSessionKey={setActiveSessionKey}
-          />
-        )}
-        {activeTab === 'rosters' && <RostersView />}
-        {activeTab === 'guide' && <KnowAboutF1 onNavigateTab={setActiveTab} />}
-        {activeTab === 'live' && <LiveTimingTab apiLiveSession={liveSession} />}
-      </main>
 
-      {activeRace && (
-        <RaceDetailModal
-          race={activeRace}
-          onClose={() => setActiveRace(null)}
-          onSessionSelect={(session, round) => {
-            console.log(`Analyzing ${session.name} for round ${round}`);
-          }}
-        />
-      )}
+      </div>
     </div>
   );
 }
