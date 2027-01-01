@@ -1,13 +1,53 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
-  </head>
-  <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
-  </body>
+
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/png" href="/f1-hub-logo.png" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#020617" />
+
+  <!-- This title and description are what Google shows in search results -->
+  <title>F1 Hub - Live Timing, Standings &amp; Race Analysis</title>
+  <meta name="description"
+    content="F1 Hub: live timing, driver and constructor standings, race calendar, session results, lap comparisons and tyre stints for the 2024–2026 seasons." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://f1-dash-gray.vercel.app/" />
+
+  <!-- Link previews when the site is shared (WhatsApp, LinkedIn, X, Discord...) -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="F1 Hub" />
+  <meta property="og:title" content="F1 Hub – Live Timing, Standings &amp; Race Analysis" />
+  <meta property="og:description"
+    content="Live timing, standings, race calendar, session results, lap comparisons and tyre stints for the 2024–2026 F1 seasons." />
+  <meta property="og:url" content="https://f1-dash-gray.vercel.app/" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="F1 Hub – Live Timing, Standings &amp; Race Analysis" />
+  <meta name="twitter:description"
+    content="Live timing, standings, race calendar, session results, lap comparisons and tyre stints for the 2024–2026 F1 seasons." />
+</head>
+
+<body>
+  <div id="root">
+    <!-- Shown until the app finishes loading, then React replaces it.
+           It gives Google (and slow connections) real text to read instead of an empty page. -->
+    <div style="min-height:100vh;background:#020617;color:#cbd5e1;font-family:system-ui,sans-serif;padding:32px;">
+      <h1 style="color:#ef4444;font-size:22px;margin:0 0 8px;">F1 Hub</h1>
+      <p style="margin:0 0 16px;">
+        Live timing, standings, race calendar and session analysis for the 2024–2026 Formula 1 seasons.
+      </p>
+      <ul style="margin:0 0 16px;padding-left:20px;line-height:1.7;">
+        <li>Driver and constructor standings for every season</li>
+        <li>Race calendar with all practice, qualifying, sprint and race sessions</li>
+        <li>Session results, lap-by-lap breakdown, tyre stints and lap comparison</li>
+        <li>Team rosters and a live timing board during sessions</li>
+      </ul>
+      <p style="margin:0;font-size:12px;color:#64748b;">
+        Loading… Unofficial fan project, not affiliated with Formula 1.
+      </p>
+    </div>
+  </div>
+  <script type="module" src="/src/main.jsx"></script>
+</body>
+
 </html>
